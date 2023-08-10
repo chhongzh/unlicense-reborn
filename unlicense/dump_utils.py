@@ -269,7 +269,7 @@ def probe_text_sections(pe_file_path: str) -> Optional[List[MemoryRange]]:
                                                      '').replace('\00', '')
         if len(stripped_section_name) > 0 and \
                 stripped_section_name not in [".text", ".textbss", ".textidx"]:
-            break
+            continue
 
         if section.has_characteristic(section_mem_execute()):
             LOG.debug("Probed .text section at (0x%x, 0x%x)",
