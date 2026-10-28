@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+### Added
+- Add an IDAPython script (`scripts/ida_find_themida_refs.py`) listing references from the dump's `.text` section into Themida's sections
+
 ### Fixed
 - Improve reliability of DLL unpacking
 - Fix DLL unpacking by safely releasing loader lock on x86 and x64
