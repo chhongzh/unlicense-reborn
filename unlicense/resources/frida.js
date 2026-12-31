@@ -45,6 +45,34 @@ function rangeContainsAddress(range, address) {
     return rangeStart.compare(address) <= 0 && rangeEnd.compare(address) > 0;
 }
 
+function releaseLoaderLock() {
+    const ldrUnlockLoaderLockAddr = Module.findExportByName('ntdll', 'LdrUnlockLoaderLock');
+    if (ldrUnlockLoaderLockAddr === null) {
+        log('Warning: ntdll!LdrUnlockLoaderLock not found');
+        return;
+    }
+
+    const ldrUnlockLoaderLock = new NativeFunction(ldrUnlockLoaderLockAddr, 'uint32', ['uint32', 'pointer']);
+    const threadId = Process.getCurrentThreadId();
+    const maskedTid = threadId & 0x0FFF;
+
+    let cookiePtr;
+    if (Process.arch === 'x64') {
+        // x64: Cookie[59:48] = TID & 0xFFF (shifted 48 bits, high 4 bits clear)
+        const hexCookie = maskedTid.toString(16) + '000000000000';
+        cookiePtr = ptr('0x' + hexCookie);
+    } else {
+        // x86 / SysWOW64: Cookie[27:16] = TID & 0xFFF (shifted 16 bits, high 4 bits clear)
+        const cookieVal = (maskedTid << 16) >>> 0;
+        cookiePtr = ptr(cookieVal);
+    }
+
+    const status = ldrUnlockLoaderLock(0, cookiePtr);
+    if (status !== 0) {
+        log(`Warning: LdrUnlockLoaderLock returned status 0x${status.toString(16)}`);
+    }
+}
+
 function notifyOepFound(dumpedModule, oepCandidate) {
     oepReached = true;
     
@@ -57,7 +85,7 @@ function notifyOepFound(dumpedModule, oepCandidate) {
     send({ 'event': 'oep_reached', 'OEP': oepCandidate, 'BASE': dumpedModule.base, 'DOTNET': isDotNetInitialized })
     let _sync_op = recv('block_on_oep', function (_value) { });
     // Note: never returns
-    while(true) {
+    while (true) {
         Thread.sleep(3600.0);
     }
 }
@@ -113,7 +141,11 @@ function registerExceptionHandler(dumpedModule, expectedOepRanges, moduleIsDll) 
                 }
 
                 log(`OEP found (thread #${threadId}): ${oepCandidate}`);
+                if (moduleIsDll) {
+                    releaseLoaderLock();
+                }
                 // Report the potential OEP
+                // Note: never returns
                 notifyOepFound(dumpedModule, oepCandidate);
             }
 
@@ -155,9 +187,7 @@ function registerExceptionHandler(dumpedModule, expectedOepRanges, moduleIsDll) 
                     // or `DLL_THREAD_DETACH` reasons later so we also skip the `DllMain`
                     // even after the OEP has been reached.
                     if (!oepReached) {
-                        const threadId = Process.getCurrentThreadId();
-                        ldrUnlockLoaderLock(0, ptr(threadId << 16));
-
+                        releaseLoaderLock();
                         log(`OEP found (thread #${threadId}): ${oepCandidate}`);
                         // Note: never returns
                         notifyOepFound(dumpedModule, oepCandidate);
