@@ -210,7 +210,7 @@ def _search_dirs() -> List[Path]:
     override = os.environ.get("UNLICENSE_GUARD_AGENT")
     if override:
         dirs.append(Path(override).resolve().parent)
-    # Installed package (poetry ships files that live inside the package).
+    # Installed package (the wheel ships files that live inside the package).
     dirs.append(Path(__file__).resolve().parent / "resources")
     # A checkout: this is a research tree, not always a wheel.
     dirs.append(Path(__file__).resolve().parent.parent / "spikes")
