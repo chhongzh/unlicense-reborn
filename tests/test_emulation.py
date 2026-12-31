@@ -1370,6 +1370,49 @@ class HeapWrapperEmulationTests(unittest.TestCase):
             ["RtlFreeUnicodeString", "RtlDeleteBoundaryDescriptor"],
             [api["name"] for api in diagnostic["simulated_apis"]])
 
+    def test_set_current_directory_is_simulated_before_target_api(self) -> None:
+        call_site = 0x401000
+        wrapper = 0x402000
+        set_current_directory = 0x77001000
+        target_api = 0x77002000
+
+        call_page = bytearray(0x1000)
+        call_page[0:5] = _relative_branch(0xe8, call_site, wrapper)
+
+        wrapper_page = bytearray(0x1000)
+        wrapper_code = bytearray()
+        wrapper_code += b"\x68\x00\x10\x40\x00"  # push path
+        set_dir_call = wrapper + len(wrapper_code)
+        wrapper_code += _relative_branch(0xe8, set_dir_call,
+                                         set_current_directory)
+        target_jump = wrapper + len(wrapper_code)
+        wrapper_code += _relative_branch(0xe9, target_jump, target_api)
+        wrapper_page[0:len(wrapper_code)] = wrapper_code
+
+        pages = {
+            call_site: bytes(call_page),
+            wrapper: bytes(wrapper_page),
+            set_current_directory: bytes([0xc3]) + bytes(0xfff),
+            target_api: bytes([0xc3]) + bytes(0xfff),
+        }
+        exports = {
+            set_current_directory: {
+                "name": "SetCurrentDirectoryW",
+            },
+            target_api: {
+                "name": "TargetApi",
+            },
+        }
+        diagnostic: Dict[str, Any] = {}
+
+        resolved = resolve_wrapped_api(call_site,
+                                       FakeProcessController(pages, exports),
+                                       call_site + 5, diagnostic)
+
+        self.assertEqual(target_api, resolved)
+        self.assertEqual(["SetCurrentDirectoryW"],
+                         [api["name"] for api in diagnostic["simulated_apis"]])
+
     def test_rtl_allocate_heap_is_simulated_before_target_api(self) -> None:
         call_site = 0x401000
         wrapper = 0x402000

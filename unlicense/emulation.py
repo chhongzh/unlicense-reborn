@@ -404,10 +404,11 @@ def _is_no_return_api(api_name: str) -> bool:
 
 def _is_simulated_api(api_name: str) -> bool:
     simulated_apis = [
-        "Sleep", "GetProcessHeap", "RtlGetProcessHeap", "HeapAlloc",
-        "RtlAllocateHeap", "HeapFree", "RtlFreeHeap", "HeapReAlloc",
-        "RtlReAllocateHeap", "HeapSize", "RtlSizeHeap", "RtlFreeUnicodeString",
-        "RtlFreeAnsiString", "RtlFreeOemString", "RtlDeleteBoundaryDescriptor"
+        "Sleep", "SetCurrentDirectoryW", "GetProcessHeap", "RtlGetProcessHeap",
+        "HeapAlloc", "RtlAllocateHeap", "HeapFree", "RtlFreeHeap",
+        "HeapReAlloc", "RtlReAllocateHeap", "HeapSize", "RtlSizeHeap",
+        "RtlFreeUnicodeString", "RtlFreeAnsiString", "RtlFreeOemString",
+        "RtlDeleteBoundaryDescriptor"
     ]
     return api_name in simulated_apis
 
@@ -419,6 +420,14 @@ def _simulate_api(
 
     if api_name == "Sleep":
         return 0, 1, details
+
+    if api_name == "SetCurrentDirectoryW":
+        # Some `ExitProcess` wrappers call `SetCurrentDirectoryW`, which can't
+        # be emulated with our mostly empty TEB/PEB. It is a decoy, like the
+        # `Sleep` calls Themida 3.1.4.0+ wrappers make: return TRUE and let
+        # emulation continue to the real target.
+        details["result"] = hex(1)
+        return 1, 1, details
 
     if api_name in ["GetProcessHeap", "RtlGetProcessHeap"]:
         result = 0x12340000
