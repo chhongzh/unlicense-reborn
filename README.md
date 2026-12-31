@@ -210,7 +210,7 @@ The Unlicense build architecture must match the target architecture.
 * Pass command-line arguments to the protected program (`--args`)
 * `click`-based CLI with structured JSON output and stable exit codes
 * MCP server (`unlicense mcp`) for AI agents and editors
-* `uv`-managed packaging with a Python 3.15 pin
+* `uv`-managed packaging with a Python 3.14 pin (3.15 also installs)
 
 ## Known Limitations
 
@@ -225,12 +225,11 @@ The Unlicense build architecture must match the target architecture.
 ### Install
 
 The project is managed with [uv](https://docs.astral.sh/uv/) and pins Python
-3.15 in `.python-version`. To dump targets, use Python 3.11-3.14 because
-`pyscylla` has no 3.15 wheel yet:
+3.14 in `.python-version`, the newest release with `pyscylla` wheels:
 
 ```powershell
 uv python install 3.14
-uv sync --python 3.14
+uv sync
 uv run unlicense --help
 ```
 

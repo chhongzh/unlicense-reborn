@@ -24,9 +24,10 @@
 - MCP server via `fastmcp` exposing `inspect_pe`, `detect_packer`,
   `unpack_executable`, `environment_info` and the `unpack_workflow` prompt.
 - `unlicense/target_info.py` backing `detect`, `inspect`, `doctor` and MCP.
-- Migrate packaging to PEP 621 with `uv` (`.python-version` 3.15, `uv.lock`,
+- Migrate packaging to PEP 621 with `uv` (`.python-version` 3.14, `uv.lock`,
   dependency groups, uv-based CI). `pyscylla` is optional at import time so
-  the tool installs on CPython 3.15; dumping reports a clear error there.
+  the tool also installs on CPython 3.15; dumping reports a clear error
+  there.
 - `AGENTS.md` describing the CLI, MCP tools, result schema and exit codes.
 - Add an IDA script (`scripts/ida_find_themida_refs.py`, or `.idc` without IDAPython) listing references from the dump's `.text` section into Themida's sections
 

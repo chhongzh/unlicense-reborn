@@ -64,15 +64,16 @@ Success objects have keys: `status`, `target`, `version`, `oep_strategy`,
 ## Development
 
 ```powershell
-uv sync                    # Python 3.15 pinned; dev group installed
+uv sync                    # Python 3.14 pinned; dev group installed
 uv run pytest -q -p no:faulthandler
 uv run yapf -r -d unlicense tests
 uv run mypy --strict unlicense
 node --check unlicense/resources/frida.js
 ```
 
-`pyscylla` publishes wheels for CPython 3.11-3.14 only. On 3.15 the package
-imports and tests pass, but dumping needs 3.11-3.14 (`uv sync --python 3.14`).
+`pyscylla` publishes wheels for CPython 3.11-3.14 only. The default pin is
+3.14 so dumping works out of the box. On 3.15 the package imports and tests
+pass, but dumping needs 3.11-3.14 (`uv sync --python 3.14`).
 The legacy Windows 7 build uses CPython 3.8 with
 `requirements-win7-build.txt` and `scripts/build_win7.ps1`.
 
