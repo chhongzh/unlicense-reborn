@@ -9,7 +9,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import fire  # type: ignore
 
 from . import frida_exec, winlicense2, winlicense3
-from .dump_utils import dump_dotnet_assembly, dump_pe, get_section_ranges, interpreter_can_dump_pe, probe_text_sections
+from .dump_utils import (describe_data_directories, dump_dotnet_assembly,
+                         dump_pe, get_section_ranges, interpreter_can_dump_pe,
+                         is_dotnet_pe, probe_text_sections)
 from .logger import setup_logger
 from .process_control import MemoryRange, ProcessController
 from .version_detection import detect_winlicense_version
@@ -17,6 +19,11 @@ from .version_detection import detect_winlicense_version
 # Supported Themida/WinLicense major versions
 SUPPORTED_VERSIONS = [2, 3]
 LOG = logging.getLogger("unlicense")
+
+# How long to let a .NET process settle before dumping it. The runtime has to
+# map the assembly and run the (unpacking) module constructor first; dumping
+# earlier captures a still-encrypted image.
+DOTNET_SETTLE_SECONDS = 10
 
 
 def _print_banner() -> None:
@@ -148,6 +155,18 @@ def run_unlicense(
         LOG.error("Failed to automatically detect .text section")
         sys.exit(4)
 
+    # .NET images enter through the mscoree shim, so the native OEP tracer
+    # never fires for them and the DOTNET branch after the OEP wait would be
+    # unreachable. Detect them on disk first and dump once the runtime has
+    # settled.
+    dotnet_on_disk = is_dotnet_pe(pe_to_dump)
+    LOG.info("Data directories: %s", describe_data_directories(pe_to_dump))
+    LOG.info(".NET image detected: %r", dotnet_on_disk)
+    if dotnet_on_disk:
+        _dump_dotnet_after_settle(pe_path, text_section_ranges, verbose,
+                                  output_file_path)
+        return
+
     process_controller, dumped_image_base, dumped_oep, is_dotnet = \
         _create_primary_process(pe_path, text_section_ranges, float(timeout),
                                 oep_startup_retries, verbose)
@@ -172,6 +191,11 @@ def run_unlicense(
 
         # .NET assembly dumping works the same way regardless of the version
         if is_dotnet:
+            if dumped_oep == 0:
+                # The CLR was detected while running (the on-disk COM
+                # descriptor was zeroed by WinLicense); let the runtime finish
+                # mapping and decrypting the assembly before dumping.
+                time.sleep(DOTNET_SETTLE_SECONDS)
             LOG.info("Dumping .NET assembly ...")
             if not dump_dotnet_assembly(process_controller, dumped_image_base,
                                         output_file_path):
@@ -213,6 +237,30 @@ def run_unlicense(
         process_controller.terminate_process()
 
 
+def _dump_dotnet_after_settle(pe_path: Path,
+                              text_section_ranges: List[MemoryRange],
+                              verbose: bool,
+                              output_file_path: Optional[str]) -> None:
+    LOG.info(".NET image detected (COM descriptor present), dumping without "
+             "OEP tracing")
+    process_controller = frida_exec.spawn_and_instrument(
+        pe_path, text_section_ranges, lambda *_: None, verbose=verbose)
+    try:
+        time.sleep(DOTNET_SETTLE_SECONDS)
+        main_ranges = process_controller.main_module_ranges
+        if not main_ranges:
+            LOG.error("Failed to read the image base of the .NET process")
+            sys.exit(4)
+        image_base = main_ranges[0].base
+        LOG.info("Dumping .NET assembly (base=%s)", hex(image_base))
+        if not dump_dotnet_assembly(process_controller, image_base,
+                                    output_file_path):
+            LOG.error(".NET assembly dump failed")
+            sys.exit(5)
+    finally:
+        process_controller.terminate_process()
+
+
 def _force_run_as_invoker() -> None:
     os.environ["__COMPAT_LAYER"] = "RUNASINVOKER"
 
@@ -237,6 +285,42 @@ def _wait_for_event_with_progress(event: threading.Event,
         elapsed = time.monotonic() - started
         LOG.info("Waiting for %s: %.0f/%.0f seconds", description, elapsed,
                  timeout_seconds)
+
+
+def _wait_for_oep_or_clr(
+        controller: ProcessController,
+        oep_reached: threading.Event,
+        timeout_seconds: float,
+        description: str,
+        poll_interval: float = 0.5,
+        progress_interval: float = 5.0) -> Optional[str]:
+    """Wait for the OEP event or for clr.dll to appear, whichever is first.
+
+    Returns "oep", "clr", or None on timeout or early process exit.
+    """
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    started = time.monotonic()
+    next_progress = started + progress_interval
+    while True:
+        if controller.process_exited.is_set():
+            LOG.error("Process exited while waiting for %s", description)
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "oep" if oep_reached.is_set() else None
+        if oep_reached.wait(min(poll_interval, remaining)):
+            return "oep"
+        try:
+            modules = controller.enumerate_modules()
+            if "clr.dll" in [str(name).lower() for name in modules]:
+                return "clr"
+        except Exception as error:  # module enumeration is best effort
+            LOG.debug("Module enumeration failed: %s", error)
+        now = time.monotonic()
+        if now >= next_progress:
+            LOG.info("Waiting for %s: %.0f/%.0f seconds", description,
+                     now - started, timeout_seconds)
+            next_progress = now + progress_interval
 
 
 def _create_primary_process(
@@ -270,12 +354,27 @@ def _create_primary_process(
         try:
             controller = frida_exec.spawn_and_instrument(
                 pe_path, text_section_ranges, notify_oep, verbose=verbose)
-            if _wait_for_event_with_progress(
-                    oep_reached, max(0.1, startup_wait_seconds),
-                    f"primary target attempt {attempt}/{attempts}",
-                    exit_event=controller.process_exited):
+            wait_result = _wait_for_oep_or_clr(
+                controller, oep_reached, max(0.1, startup_wait_seconds),
+                f"primary target attempt {attempt}/{attempts}")
+            if wait_result == "oep":
                 return (controller, int(state["image_base"]),
                         int(state["oep"]), bool(state["dotnet"]))
+            if wait_result == "clr":
+                # WinLicense zeroes the on-disk COM descriptor and loads the
+                # CLR itself; the native OEP never fires for these images.
+                image_base = int(state["image_base"])
+                if not image_base:
+                    try:
+                        main_ranges = controller.main_module_ranges
+                        if main_ranges:
+                            image_base = main_ranges[0].base
+                    except Exception as error:
+                        LOG.debug("Could not read main module ranges: %s",
+                                  error)
+                LOG.info("clr.dll loaded before any OEP event -- treating "
+                         "this as a .NET image")
+                return controller, image_base, 0, True
             LOG.warning(
                 "Primary target attempt %d/%d did not reach its OEP before "
                 "%.0f seconds", attempt, attempts, startup_wait_seconds)

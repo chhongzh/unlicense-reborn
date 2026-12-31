@@ -407,6 +407,40 @@ def dump_pe(
     return True
 
 
+# Index of the COM descriptor entry in the PE data directory array. Spelled
+# as a number because lief 0.13 does not expose a COM_DESCRIPTOR enum member.
+COM_DESCRIPTOR_INDEX = 14
+
+
+def describe_data_directories(pe_file_path: str) -> List[str]:
+    """Return the non-empty PE data directory entries for diagnostics."""
+    binary = lief.PE.parse(pe_file_path)
+    if binary is None:
+        return ["<unparseable>"]
+    entries = []
+    for i, data_dir in enumerate(lief_pe_data_directories(binary)):
+        if data_dir.rva or data_dir.size:
+            entries.append(f"[{i}] rva={hex(data_dir.rva)} "
+                           f"size={hex(data_dir.size)}")
+    return entries or ["<all zero>"]
+
+
+def is_dotnet_pe(pe_file_path: str) -> bool:
+    """True if the PE carries a COM descriptor (CLR header).
+
+    Must be answered before spawning: a .NET image enters through the mscoree
+    shim, so the native OEP tracer never fires for it and the DOTNET branch
+    after the OEP wait would be unreachable.
+    """
+    binary = lief.PE.parse(pe_file_path)
+    if binary is None:
+        return False
+    for i, data_dir in enumerate(lief_pe_data_directories(binary)):
+        if i == COM_DESCRIPTOR_INDEX:
+            return data_dir.rva != 0 and data_dir.size != 0
+    return False
+
+
 def dump_dotnet_assembly(
     process_controller: ProcessController,
     image_base: int,
