@@ -8,8 +8,7 @@ from typing import (Callable, Dict, Iterable, List, Optional, Sequence, Set,
                     Tuple)
 
 from .process_control import (MemoryRange, ProcessController,
-                              ProcessControllerException,
-                              ReadProcessMemoryError, QueryProcessMemoryError)
+                              ProcessControllerException)
 from .winlicense3 import (MIN_IAT_SLOTS, _count_iat_slots,
                           _extend_iat_candidate, _is_pointer_like,
                           _scan_pointer_run_candidates)

@@ -60,14 +60,25 @@ def _should_pause() -> bool:
     return len(sys.argv) <= 1 and sys.stdout.isatty()
 
 
+CLI_COMMANDS = ("unpack", "detect", "inspect", "doctor", "mcp")
+
+
+def _normalize_argv(args: List[str]) -> List[str]:
+    # Dragging a file onto the executable passes it as the first argument;
+    # route that to `unpack` instead of rejecting it as an unknown command.
+    if args and not args[0].startswith("-") and args[0] not in CLI_COMMANDS:
+        return ["unpack", *args]
+    return args
+
+
 def main() -> None:
-    args = sys.argv[1:]
+    args = _normalize_argv(sys.argv[1:])
     if "--json" not in args and (not args
                                  or args[0] in ("unpack", "-h", "--help")):
         _print_banner()
     pause = _should_pause()
     try:
-        cli.main(prog_name="unlicense")
+        cli.main(args=args, prog_name="unlicense")
     finally:
         if pause:
             _pause_before_exit()
@@ -119,23 +130,6 @@ def _pause_before_exit() -> None:
         msvcrt.getch()
     except Exception:  # pylint: disable=broad-except
         pass
-
-
-def _normalize_cli_bool(value: Any, option_name: str) -> bool:
-    """Normalize booleans because Fire 0.4 treats lowercase values as text."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "on"}:
-            return True
-        if normalized in {"false", "0", "no", "off"}:
-            return False
-    raise ValueError(
-        f"--{option_name} expects true/false, yes/no, on/off, or 1/0; "
-        f"received {value!r}")
 
 
 def run_unlicense(

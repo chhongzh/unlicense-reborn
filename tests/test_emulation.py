@@ -14,7 +14,7 @@ from unicorn import (  # type: ignore
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32  # type: ignore
 
 from unlicense.application import (_create_primary_process,
-                                   _create_probe_process, _normalize_cli_bool,
+                                   _create_probe_process,
                                    _wait_for_event_with_progress)
 from unlicense.dump_utils import (dump_pe, _materialize_iat_input,
                                   _overlay_pristine_data,
@@ -234,14 +234,6 @@ def _mapped_runtime_dll_fixture() -> bytes:
 
 
 class HeapWrapperEmulationTests(unittest.TestCase):
-
-    def test_cli_boolean_normalization_is_case_insensitive(self) -> None:
-        for value in (False, 0, "false", "False", "FALSE", "no", "off"):
-            self.assertFalse(_normalize_cli_bool(value, "test_flag"))
-        for value in (True, 1, "true", "True", "TRUE", "yes", "on"):
-            self.assertTrue(_normalize_cli_bool(value, "test_flag"))
-        with self.assertRaisesRegex(ValueError, "--test_flag expects"):
-            _normalize_cli_bool("not-a-boolean", "test_flag")
 
     def test_blocking_frida_rpc_has_host_side_deadline(self) -> None:
         release = threading.Event()

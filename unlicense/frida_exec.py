@@ -16,17 +16,13 @@ import frida.core
 
 from . import license_guard
 from .external_exports import enumerate_external_exports
-from .oep_polling import (TextOepWatcher, _enumerate_modules,
-                          get_remote_module_base)
+from .oep_polling import TextOepWatcher, _enumerate_modules
 from .process_control import (ProcessController, Architecture, MemoryRange,
                               ProcessControllerException,
                               QueryProcessMemoryError, ReadProcessMemoryError,
                               WriteProcessMemoryError)
 
 LOG = logging.getLogger(__name__)
-# See issue #7: messages cannot exceed 128MiB
-MAX_DATA_CHUNK_SIZE = 64 * 1024 * 1024
-PATCH_BATCH_SIZE = 5000
 # Frida's exception classes don't share a public common base across all
 # versions, so enumerate the ones that can be raised while tearing down an
 # already-dead process or an already-destroyed/detached session.

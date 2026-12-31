@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from click.testing import CliRunner  # noqa: E402
 
-from unlicense.application import cli  # noqa: E402
+from unlicense.application import _normalize_argv, cli  # noqa: E402
 
 NOTEPAD = r"C:\Windows\System32\notepad.exe"
 
@@ -49,6 +49,13 @@ class CliTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertIn("python", payload)
         self.assertIn("dependencies", payload)
+
+    def test_bare_path_routes_to_unpack(self) -> None:
+        self.assertEqual(["unpack", r"C:\target.exe", "--json"],
+                         _normalize_argv([r"C:\target.exe", "--json"]))
+        self.assertEqual(["detect", "target.exe"],
+                         _normalize_argv(["detect", "target.exe"]))
+        self.assertEqual(["--help"], _normalize_argv(["--help"]))
 
     def test_unpack_unprotected_target_reports_structured_error(self) -> None:
         if not os.path.isfile(NOTEPAD):

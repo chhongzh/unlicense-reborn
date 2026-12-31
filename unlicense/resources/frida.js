@@ -1326,10 +1326,5 @@ rpc.exports = {
     },
     writeProcessMemory: function (address, bytes) {
         return writeByteArray(ptr(address), bytes);
-    },
-    writeMultipleProcessMemory: function (patches) {
-        patches.forEach(([address, bytes]) => {
-            writeByteArray(ptr(address), bytes);
-        });
     }
 };

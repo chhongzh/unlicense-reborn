@@ -12,8 +12,7 @@ import lief
 from . import dump_utils
 from .dump_utils import (describe_data_directories, interpreter_can_dump_pe,
                          is_dotnet_pe, probe_text_sections)
-from .lief_utils import (header_machine, lief_pe_data_directories,
-                         lief_pe_sections, section_mem_execute,
+from .lief_utils import (header_machine, lief_pe_sections, section_mem_execute,
                          section_name_str)
 from .version_detection import detect_winlicense_version
 

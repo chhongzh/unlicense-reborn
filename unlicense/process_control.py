@@ -127,10 +127,7 @@ class ProcessController(abc.ABC):
 
     def write_multiple_process_memory(
             self, patches: List[Tuple[int, List[int]]]) -> None:
-        """
-        Write several (address, data) patches. IPC-backed implementations
-        should override this to batch them into fewer round-trips.
-        """
+        """Write several (address, data) patches."""
         for address, data in patches:
             self.write_process_memory(address, data)
 

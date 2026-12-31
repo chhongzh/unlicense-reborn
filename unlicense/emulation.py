@@ -1,6 +1,6 @@
 import logging
 import struct
-from typing import Dict, List, Tuple, Any, Optional, cast
+from typing import Dict, Tuple, Any, Optional, cast
 
 from unicorn import (  # type: ignore
     Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_MODE_64, UC_PROT_READ,
