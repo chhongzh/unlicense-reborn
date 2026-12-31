@@ -376,5 +376,122 @@ class TestExportHashes(unittest.TestCase):
         self.assertEqual(result[unique], [0x3000])
 
 
+class TestFindIatStartThreshold(unittest.TestCase):
+
+    def test_small_decoy_table_is_rejected(self) -> None:
+        pointer_size = 8
+        exports = {EXPORT_BASE + i * 0x10: {"name": f"api{i}"}
+                   for i in range(64)}
+        data = b"".join(struct.pack("<Q", EXPORT_BASE + i * 0x10)
+                        for i in range(8))
+        data = data.ljust(0x1000, b"\x00")
+        controller = FakeProcessController([], exports,
+                                           pointer_size=pointer_size)
+        self.assertIsNone(
+            winlicense3._find_iat_start(data, exports, controller))
+
+    def test_long_table_is_accepted(self) -> None:
+        pointer_size = 8
+        slot_count = winlicense3.MIN_IAT_SLOTS + 8
+        exports = {EXPORT_BASE + i * 0x10: {"name": f"api{i}"}
+                   for i in range(slot_count)}
+        data = b"".join(struct.pack("<Q", EXPORT_BASE + i * 0x10)
+                        for i in range(slot_count))
+        data = data.ljust(0x1000, b"\x00")
+        export_range = MemoryRange(EXPORT_BASE, 0x10000, "r-x")
+        controller = FakeProcessController([export_range], exports,
+                                           pointer_size=pointer_size)
+        self.assertEqual(
+            winlicense3._find_iat_start(data, exports, controller), 0)
+
+
+def _build_dumped_pe(path: str, stub_rva: int,
+                     cookie_seed: bytes) -> None:
+    """Write a minimal PE whose .text carries an MSVC CRT entry stub."""
+    pe_offset = 0x80
+    optional_size = 0xF0
+    section_va = 0x1000
+    section_raw = 0x400
+    section_size = 0x2000
+    text = bytearray(section_size)
+
+    e8_target_rva = section_va + 0x100
+    e9_target_rva = section_va + 0x200
+
+    def rva_to_offset(rva: int) -> int:
+        return rva - section_va
+
+    stub_offset = rva_to_offset(stub_rva)
+    e8_rel = e8_target_rva - (stub_rva + 9)
+    e9_rel = e9_target_rva - (stub_rva + 18)
+    text[stub_offset:stub_offset + 18] = (
+        b"\x48\x83\xec\x28\xe8" + struct.pack("<i", e8_rel) +
+        b"\x48\x83\xc4\x28\xe9" + struct.pack("<i", e9_rel))
+
+    e8_offset = rva_to_offset(e8_target_rva)
+    text[e8_offset:e8_offset + 12] = bytes.fromhex(
+        "48895c241855488bec4883ec30")
+    seed_insn = b"\x48\xbb" + cookie_seed + b"\x48\x3b\xc3"
+    text[e8_offset + 0x10:e8_offset + 0x10 + len(seed_insn)] = seed_insn
+
+    e9_offset = rva_to_offset(e9_target_rva)
+    e9_body = (bytes.fromhex("48895c2408") + bytes.fromhex("4883ec30") +
+               bytes.fromhex("b901000000e8") + b"\x00" * 4 +
+               bytes.fromhex("84c0"))
+    text[e9_offset:e9_offset + len(e9_body)] = e9_body
+
+    data = bytearray(section_raw + section_size)
+    data[0:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, pe_offset)
+    data[pe_offset:pe_offset + 4] = b"PE\0\0"
+    struct.pack_into("<H", data, pe_offset + 6, 1)
+    struct.pack_into("<H", data, pe_offset + 20, optional_size)
+    struct.pack_into("<H", data, pe_offset + 24, 0x20B)
+    struct.pack_into("<I", data, pe_offset + 24 + 0x10, 0x1500)
+    section_header = pe_offset + 24 + optional_size
+    data[section_header:section_header + 8] = b".text\x00\x00\x00"
+    struct.pack_into("<IIII", data, section_header + 8, section_size,
+                     section_va, section_size, section_raw)
+    struct.pack_into("<I", data, section_header + 36, 0x60000020)
+    data[section_raw:section_raw + section_size] = text
+    with open(path, "wb") as pe_file:
+        pe_file.write(data)
+
+
+class TestFixDumpedOep(unittest.TestCase):
+
+    def test_entry_point_is_corrected_to_crt_stub(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = os.path.join(tmp_dir, "dump.exe")
+            _build_dumped_pe(path, stub_rva=0x1010,
+                             cookie_seed=b"\x11\x22\x33\x44\x55\x66"
+                                         b"\x77\x88")
+            winlicense3._fix_dumped_oep(path, None)
+            pe_file = winlicense3._DumpedPeFile(path)
+            try:
+                self.assertEqual(pe_file.entry_point_rva, 0x1010)
+            finally:
+                pe_file.close()
+
+    def test_invalid_stub_is_left_alone(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = os.path.join(tmp_dir, "dump.exe")
+            _build_dumped_pe(path, stub_rva=0x1010,
+                             cookie_seed=b"\x11\x22\x33\x44\x55\x66"
+                                         b"\x77\x88")
+            # Destroy the stub pattern itself so no hit is found.
+            with open(path, "r+b") as pe_file:
+                pe_file.seek(0x400 + 0x10)
+                pe_file.write(b"\xcc" * 4)
+            winlicense3._fix_dumped_oep(path, None)
+            pe_file = winlicense3._DumpedPeFile(path)
+            try:
+                self.assertEqual(pe_file.entry_point_rva, 0x1500)
+            finally:
+                pe_file.close()
+
+
 if __name__ == "__main__":
     unittest.main()

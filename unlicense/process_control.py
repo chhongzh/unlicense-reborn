@@ -43,6 +43,7 @@ class ProcessController(abc.ABC):
         self.last_observed_imports: List[Dict[str, Any]] = []
         self.last_materialized_modules: List[Dict[str, Any]] = []
         self.process_exited = threading.Event()
+        self._frozen = False
 
     @abc.abstractmethod
     def find_module_by_address(self, address: int) -> Optional[Dict[str, Any]]:
@@ -136,6 +137,25 @@ class ProcessController(abc.ABC):
     @abc.abstractmethod
     def terminate_process(self) -> None:
         raise NotImplementedError
+
+    def set_frozen(self, frozen: bool) -> None:
+        """
+        Track whether the target process is frozen, so RPC-based operations
+        can fail fast instead of waiting forever on a suspended process.
+        """
+        self._frozen = frozen
+
+    def preload_frida_data(self) -> None:
+        """
+        Prefetch data that will be needed while the target is frozen, since
+        Frida RPCs cannot be used on a suspended process. No-op by default.
+        """
+
+    def preload_external_data(self) -> None:
+        """
+        Prefetch the same data as `preload_frida_data` through external
+        Win32 reads instead of Frida RPCs. No-op by default.
+        """
 
     @property
     def main_module_ranges(self) -> List[MemoryRange]:

@@ -314,7 +314,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
                 callback: Any,
                 verbose: bool = False,
                 setup_timeout_ms: int = 15000,
-                post_protect_oep_rearm: bool = False) -> FakeProcessController:
+                post_protect_oep_rearm: bool = False,
+                oep_strategy: str = "guard",
+                park_oep_thread: bool = False) -> FakeProcessController:
             nonlocal launches
             launches += 1
             rearm_modes.append(post_protect_oep_rearm)
@@ -346,7 +348,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
                 callback: Any,
                 verbose: bool = False,
                 setup_timeout_ms: int = 15000,
-                post_protect_oep_rearm: bool = False) -> FakeProcessController:
+                post_protect_oep_rearm: bool = False,
+                oep_strategy: str = "guard",
+                park_oep_thread: bool = False) -> FakeProcessController:
             nonlocal launches
             self.assertFalse(post_protect_oep_rearm)
             launches += 1

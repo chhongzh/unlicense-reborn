@@ -4,14 +4,16 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import fire  # type: ignore
+import lief
 
-from . import frida_exec, winlicense2, winlicense3
+from . import frida_exec, oep_polling, winlicense2, winlicense3
 from .dump_utils import (describe_data_directories, dump_dotnet_assembly,
                          dump_pe, get_section_ranges, interpreter_can_dump_pe,
                          is_dotnet_pe, probe_text_sections)
+from .lief_utils import lief_pe_sections, section_mem_execute
 from .logger import setup_logger
 from .process_control import MemoryRange, ProcessController
 from .version_detection import detect_winlicense_version
@@ -42,6 +44,42 @@ def main() -> None:
         fire.Fire(run_unlicense)
     finally:
         _pause_before_exit()
+
+
+def _get_original_executable_sections(
+        pe_file_path: str,
+        text_section_ranges: List[MemoryRange]) -> List[MemoryRange]:
+    """All executable PE sections except the packer stub section holding the
+    packed entry point; probed .text sections are always included."""
+    binary = lief.PE.parse(pe_file_path)
+    if binary is None:
+        LOG.warning("Failed to parse PE '%s'; using probed .text sections",
+                    pe_file_path)
+        return list(text_section_ranges)
+    entry_point = binary.optional_header.addressof_entrypoint
+    text_ranges = [(r.base, r.base + r.size) for r in text_section_ranges]
+    ranges: List[MemoryRange] = []
+    seen_bases: Set[int] = set()
+    for section in lief_pe_sections(binary):
+        if not section.has_characteristic(section_mem_execute()):
+            continue
+        va = section.virtual_address
+        size = max(section.virtual_size, section.sizeof_raw_data)
+        in_text = any(start <= va < end for start, end in text_ranges)
+        is_stub = (va <= entry_point < va + size
+                   or section.sizeof_raw_data == 0)
+        if is_stub and not in_text:
+            LOG.debug("Excluded packer stub section at (0x%x, 0x%x)", va, size)
+            continue
+        LOG.debug("Probed original executable section at (0x%x, 0x%x)", va,
+                  size)
+        ranges.append(MemoryRange(va, section.virtual_size or size, "r-x"))
+        seen_bases.add(va)
+    for text_range in text_section_ranges:
+        if text_range.base not in seen_bases:
+            ranges.append(text_range)
+            seen_bases.add(text_range.base)
+    return ranges
 
 
 def _pause_before_exit() -> None:
@@ -88,9 +126,17 @@ def run_unlicense(
     active_probe_timeout: int = 5000,
     active_probe_startup_retries: int = 2,
     output_directory: Optional[str] = None,
+    oep_strategy: str = "auto",
 ) -> None:
     """
     Unpack executables protected with Themida/WinLicense 2.x and 3.x
+
+    OEP strategies (--oep_strategy): 'auto' (default: 'guard' for Themida 2.x
+    and DLLs, 'hook' for Themida 3.x EXEs), 'hook' (detect the same way as
+    'poll'; observe NtProtectVirtualMemory only to raise the polling density
+    and prioritize the calling threads, falling back to regular polling when
+    nothing is observed), 'poll' (poll all threads for the first execution of
+    any original executable section), 'guard' (catch guard page exceptions).
     """
     # Python Fire 0.4 only recognizes title-cased boolean literals.  Values
     # such as `--active_wrapper_probe=false` otherwise arrive as the non-empty
@@ -155,6 +201,25 @@ def run_unlicense(
         LOG.error("Failed to automatically detect .text section")
         sys.exit(4)
 
+    if oep_strategy == "auto":
+        oep_strategy = ("guard" if target_version == 2
+                        or pe_path.suffix.lower() == ".dll" else "hook")
+    if oep_strategy not in ("guard", "poll", "hook"):
+        LOG.error(
+            "Invalid OEP detection strategy: '%s' "
+            "(expected 'auto', 'guard', 'poll' or 'hook')", oep_strategy)
+        sys.exit(2)
+    if (oep_strategy in ("poll", "hook") and pe_path.suffix.lower() == ".dll"):
+        LOG.error("The '%s' OEP detection strategy only supports EXE files",
+                  oep_strategy)
+        sys.exit(2)
+    LOG.info("OEP detection strategy: %s", oep_strategy)
+    if oep_strategy == "guard":
+        oep_section_ranges = text_section_ranges
+    else:
+        oep_section_ranges = _get_original_executable_sections(
+            pe_to_dump, text_section_ranges)
+
     # .NET images enter through the mscoree shim, so the native OEP tracer
     # never fires for them and the DOTNET branch after the OEP wait would be
     # unreachable. Detect them on disk first and dump once the runtime has
@@ -168,11 +233,14 @@ def run_unlicense(
         return
 
     process_controller, dumped_image_base, dumped_oep, is_dotnet = \
-        _create_primary_process(pe_path, text_section_ranges, float(timeout),
-                                oep_startup_retries, verbose)
+        _create_primary_process(pe_path, oep_section_ranges, float(timeout),
+                                oep_startup_retries, verbose,
+                                oep_strategy=oep_strategy,
+                                park_oep_thread=target_version == 3)
     if process_controller is None:
         LOG.error("Original entry point wasn't reached after all attempts")
         sys.exit(4)
+    process_frozen = False
     try:
         LOG.info("OEP reached: OEP=%s BASE=%s DOTNET=%r", hex(dumped_oep),
                  hex(dumped_image_base), is_dotnet)
@@ -228,11 +296,37 @@ def run_unlicense(
             if diagnostic_output is not None:
                 LOG.warning(
                     "Diagnostic reports currently cover Themida 2.x only")
-            winlicense3.fix_and_dump_pe(process_controller, pe_to_dump,
-                                        dumped_image_base, dumped_oep,
-                                        section_ranges, text_section_range,
-                                        output_file_path)
+            if oep_strategy in ("poll", "hook"):
+                # The thread that reached the OEP is already parked by the
+                # watcher; let the remaining threads keep resolving the IAT
+                # until it settles (or the bounded wait times out), then
+                # freeze the whole process and fetch everything through Win32
+                # APIs only.
+                try:
+                    oep_polling.wait_for_iat_resolution(
+                        process_controller, dumped_image_base, section_ranges,
+                        oep_section_ranges)
+                except oep_polling.TargetProcessTerminatedError as exc:
+                    LOG.error("%s", exc)
+                    sys.exit(5)
+                oep_polling.suspend_process(process_controller.pid)
+                process_frozen = True
+                process_controller.set_frozen(True)
+                LOG.info("Process frozen at OEP")
+                process_controller.preload_external_data()
+            winlicense3.fix_and_dump_pe(
+                process_controller, pe_to_dump, dumped_image_base, dumped_oep,
+                section_ranges, text_section_range,
+                output_file_path=output_file_path,
+                oep_section_ranges=oep_section_ranges,
+                skip_oep_fix=force_oep is not None)
     finally:
+        if process_frozen:
+            try:
+                oep_polling.resume_process(process_controller.pid)
+                process_controller.set_frozen(False)
+            except OSError:
+                LOG.warning("Failed to resume the target process")
         # Try to kill the process on exit
         process_controller.terminate_process()
 
@@ -329,6 +423,8 @@ def _create_primary_process(
     startup_wait_seconds: float,
     startup_retries: int,
     verbose: bool = False,
+    oep_strategy: str = "guard",
+    park_oep_thread: bool = False,
 ) -> Tuple[Optional[ProcessController], int, int, bool]:
     attempts = max(1, min(5, startup_retries + 1))
     for attempt in range(1, attempts + 1):
@@ -353,7 +449,12 @@ def _create_primary_process(
         LOG.info("Starting primary target attempt %d/%d", attempt, attempts)
         try:
             controller = frida_exec.spawn_and_instrument(
-                pe_path, text_section_ranges, notify_oep, verbose=verbose)
+                pe_path,
+                text_section_ranges,
+                notify_oep,
+                verbose=verbose,
+                oep_strategy=oep_strategy,
+                park_oep_thread=park_oep_thread)
             wait_result = _wait_for_oep_or_clr(
                 controller, oep_reached, max(0.1, startup_wait_seconds),
                 f"primary target attempt {attempt}/{attempts}")
