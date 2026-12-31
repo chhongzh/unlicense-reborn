@@ -74,8 +74,10 @@ node --check unlicense/resources/frida.js
 `pyscylla` publishes wheels for CPython 3.11-3.14 only. The default pin is
 3.14 so dumping works out of the box. On 3.15 the package imports and tests
 pass, but dumping needs 3.11-3.14 (`uv sync --python 3.14`).
-The legacy Windows 7 build uses CPython 3.8 with
-`requirements-win7-build.txt` and `scripts/build_win7.ps1`.
+
+There is no compiled build (no PyInstaller spec or workflow). Users install
+the pure-Python package with `uv tool install git+https://github.com/chhongzh/unlicense-reborn.git`
+or run it from a checkout with `uv run unlicense`.
 
 Do not push to GitHub unless asked. Preserve original author attribution when
 merging fork work.

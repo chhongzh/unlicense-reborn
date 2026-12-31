@@ -31,6 +31,12 @@
 - `AGENTS.md` describing the CLI, MCP tools, result schema and exit codes.
 - Add an IDA script (`scripts/ida_find_themida_refs.py`, or `.idc` without IDAPython) listing references from the dump's `.text` section into Themida's sections
 
+### Removed
+- PyInstaller packaging (`unlicense.spec`, the PyInstaller CI workflow, the
+  `pyinstaller` dev dependency) and the CPython 3.8 Windows 7 build script and
+  requirements file. Unlicense is distributed only as a pure-Python package
+  installed with `uv tool` (or run from a checkout with `uv run`).
+
 ### Fixed
 - Improve reliability of DLL unpacking
 - Fix DLL unpacking by safely releasing loader lock on x86 and x64
@@ -54,7 +60,6 @@
 - Gate the frida agent's per-event logging behind `--verbose`
 
 ### Added
-- Add a reproducible CPython 3.8 build path for Windows 7 legacy targets.
 - Add compact Themida 2.x wrapper diagnostics and in-memory PE candidate
   reporting.
 - Add an opt-in native Frida Stalker fallback for exception-driven wrappers.

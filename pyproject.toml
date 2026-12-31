@@ -52,7 +52,6 @@ dev = [
     "mypy>=1.8",
     "pylint>=3.0",
     "yapf>=0.40",
-    "pyinstaller>=6.0",
 ]
 
 [build-system]

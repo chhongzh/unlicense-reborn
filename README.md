@@ -20,33 +20,19 @@ Note: You need to use a 32-bit Python interpreter to dump 32-bit executables.
 Note: dumping needs the `pyscylla` package, which currently publishes wheels
 for CPython 3.11 to 3.14 only. On CPython 3.15 the tool installs and runs
 `detect`, `inspect`, `doctor` and the MCP server, but `unpack` reports that
-`pyscylla` is unavailable. Use a 3.11-3.14 interpreter (or the Win7 build
-below) to dump targets.
+`pyscylla` is unavailable. Use a 3.11-3.14 interpreter to dump targets.
 
-### Windows 7 legacy targets
+### Target environment
 
-The existing published release build uses Python 3.9 or newer and therefore
-cannot run on Windows 7.  For a target that only runs on Windows 7, build
-Unlicense with **CPython 3.8.10**, the final CPython release with Windows 7
-support:
-
-```powershell
-# Build x64 Unlicense with a 64-bit Python 3.8 interpreter.
-powershell -ExecutionPolicy Bypass -File .\scripts\build_win7.ps1 `
-  -PythonPath C:\Python38-x64\python.exe
-
-# Build x86 Unlicense separately with a 32-bit Python 3.8 interpreter.
-powershell -ExecutionPolicy Bypass -File .\scripts\build_win7.ps1 `
-  -PythonPath C:\Python38-x86\python.exe
-```
-
-Run the matching build and the protected target together inside the same
-Windows 7 SP1 guest (or an isolated Windows 7 test machine):
-
-```powershell
-.\unlicense-win7-x86.exe unpack .\protected-x86.exe --verbose --timeout 60 `
-  --diagnostic-output unlicense-diagnostics.json
-```
+Unlicense is a pure-Python package: run it with a Python interpreter that
+matches the target's bitness (32-bit Python for 32-bit targets) on the same
+Windows version the target expects. Frida starts the target locally and
+Scylla opens that local process ID, so running Unlicense on Windows 10/11
+while the target runs in a VM will not work. If the protected target detects
+virtual machines, use an isolated physical/dual-boot system instead. Take a
+snapshot (when using a VM) and disconnect unneeded network access before
+executing a target. The system also needs the Universal CRT and a matching
+Visual C++ runtime for the target.
 
 Some licensed applications include the executable name in their runtime
 identity checks. To test such a target without overwriting the protected
@@ -54,7 +40,7 @@ input, write the dump into a separate runtime directory while preserving its
 original filename:
 
 ```powershell
-.\unlicense-win7-x86.exe unpack C:\protected\Titanium.exe --verbose `
+unlicense unpack C:\protected\Titanium.exe --verbose `
   --timeout 60 --native-trace-timeout 60000 `
   --diagnostic-output Titanium-diagnostics.json `
   --output-directory C:\runtime-copy
@@ -85,7 +71,7 @@ Exception-driven wrappers can optionally be resolved by briefly executing the
 target after its OEP under Frida Stalker:
 
 ```powershell
-.\unlicense-win7-x86.exe unpack .\protected-x86.exe --verbose --timeout 60 `
+unlicense unpack .\protected-x86.exe --verbose --timeout 60 `
   --native-trace-timeout 1500 `
   --diagnostic-output unlicense-diagnostics.json
 ```
@@ -97,8 +83,8 @@ test system where target-side effects are acceptable.
 Trace collection has its own bounded 10-to-30-second deadline, scaled from the
 requested native trace window. Stalker is detached from every observed thread,
 but its code cache is left for process teardown instead of being reclaimed
-synchronously; on heavily threaded Windows 7 bundles that reclamation could
-block Frida long enough to discard an otherwise successful trace.
+synchronously; on heavily threaded bundles that reclamation could block
+Frida long enough to discard an otherwise successful trace.
 
 The same native window also discovers import call sites that actually reach a
 DLL export, even when the intermediate wrapper remains inside the unpacked
@@ -129,7 +115,7 @@ If tracing the dump target is undesirable, 32-bit targets can instead trace
 the normal startup path in one sacrificial target instance:
 
 ```powershell
-.\unlicense-win7-x86.exe unpack .\protected-x86.exe --verbose --timeout 60 `
+unlicense unpack .\protected-x86.exe --verbose --timeout 60 `
   --active-wrapper-probe `
   --active-probe-timeout 5000 `
   --diagnostic-output unlicense-diagnostics.json
@@ -187,17 +173,6 @@ layout, import/IAT directories, resource preservation, and overlay size.
 The live target is terminated as soon as memory capture finishes, before the
 file-only reconstruction phase.
 
-Unlicense is not a remote dumper: Frida starts the target locally and Scylla
-opens that local process ID.  Consequently, running Unlicense on Windows 10/11
-while the target runs in a Windows 7 VM will not work without replacing the
-Scylla dumping backend.  If the protected target detects virtual machines, use
-an isolated physical/dual-boot Windows 7 system instead.  Take a snapshot (when
-using a VM) and disconnect unneeded network access before executing a target.
-
-The guest should have Windows 7 SP1, the Universal CRT update (KB2999226), and a
-Windows 7-compatible Visual C++ runtime, such as the 14.29.x redistributable.
-The Unlicense build architecture must match the target architecture.
-
 ## Features
 
 * Handles Themida/Winlicense 2.x and 3.x
@@ -210,7 +185,7 @@ The Unlicense build architecture must match the target architecture.
 * Pass command-line arguments to the protected program (`--args`)
 * `click`-based CLI with structured JSON output and stable exit codes
 * MCP server (`unlicense mcp`) for AI agents and editors
-* `uv`-managed packaging with a Python 3.14 pin (3.15 also installs)
+* Pure-Python package managed with `uv`; install with `uv tool`, no compiled build
 
 ## Known Limitations
 
@@ -224,8 +199,27 @@ The Unlicense build architecture must match the target architecture.
 
 ### Install
 
-The project is managed with [uv](https://docs.astral.sh/uv/) and pins Python
-3.14 in `.python-version`, the newest release with `pyscylla` wheels:
+Unlicense is a pure-Python package; there is no compiled build. Install it as
+a [uv](https://docs.astral.sh/uv/) tool:
+
+```powershell
+uv tool install git+https://github.com/chhongzh/unlicense-reborn.git
+unlicense --help
+```
+
+`uv` picks Python 3.14 from `.python-version` (the newest release with
+`pyscylla` wheels). To dump 32-bit targets, point the tool at a 32-bit
+CPython 3.11-3.14 interpreter:
+
+```powershell
+uv tool install --python C:\Python314-32\python.exe `
+  git+https://github.com/chhongzh/unlicense-reborn.git
+```
+
+Upgrade or remove the tool with `uv tool upgrade unlicense` and
+`uv tool uninstall unlicense`.
+
+For development or a local checkout:
 
 ```powershell
 uv python install 3.14
@@ -233,37 +227,10 @@ uv sync
 uv run unlicense --help
 ```
 
-To install the CLI globally from source:
-
-```powershell
-uv tool install git+https://github.com/chhongzh/unlicense-reborn.git
-```
-
-or with `pip`:
-
-```powershell
-pip install git+https://github.com/chhongzh/unlicense-reborn.git
-```
-
-CI builds standalone 32-bit and 64-bit executables on every push. Open the
-latest [PyInstaller Check run](https://github.com/chhongzh/unlicense-reborn/actions/workflows/pyinstaller.yml)
-and download the `unlicense-py3.14-x86` or `unlicense-py3.14-x64` artifact.
-Note that GitHub keeps those artifacts for 3 days and only serves them to
-signed-in users.
-
-You can also build the executable yourself by running PyInstaller against
-`unlicense.spec`. Remember to build with a 32-bit interpreter if you need to
-dump 32-bit targets.
-
-Prebuilt executables of upstream 0.4.0 are available in the
-[upstream releases](https://github.com/ergrelet/unlicense/releases), but they
-predate every fix listed in the CHANGELOG.
-
 ### Use
 
-If you don't want to deal with the command-line interface (CLI) you can drag
-and drop the target binary onto the appropriate (32-bit or 64-bit) `unlicense`
-executable; a bare path is routed to `unpack`.
+A bare target path is shorthand for `unpack`: `unlicense target.exe` runs
+`unlicense unpack target.exe`.
 
 The CLI is built with `click`:
 
@@ -361,8 +328,7 @@ Integrated fork work, with authorship preserved in the git history:
   detection, batch memory writes, verbose gating.
 * [david568303](https://github.com/david568303): native Frida Stalker wrapper
   tracing, sacrificial probe process, frame-relative imports, runtime module
-  preservation, overlay preservation, per-page protection patching, Win7
-  CPython 3.8 build path.
+  preservation, overlay preservation, per-page protection patching.
 * [Fyyre](https://github.com/Fyyre): pointer-table imports, import stubs,
   5-byte relative call patching, LIEF 0.14/1.0 compatibility, `.loadcon`
   detection, suspended `CreateProcessW` spawn, rundll32 ordinal entry, x64 OEP
