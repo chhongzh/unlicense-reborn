@@ -300,7 +300,8 @@ class TestUnwrapIat(unittest.TestCase):
                                       bytes(container).ljust(0x4000, b"\x00"))
         controller = FakeProcessController([container_range], exports)
         result = winlicense3._unwrap_iat(
-            MemoryRange(iat_base, iat_size, "rw-"), controller)
+            MemoryRange(iat_base, iat_size, "rw-"), 0,
+            MemoryRange(0, 0, "r-x"), controller)
 
         self.assertIsNotNone(result)
         assert result is not None
@@ -313,8 +314,8 @@ class TestUnwrapIat(unittest.TestCase):
         iat_size = 0x1800
         container_range = MemoryRange(DATA_BASE, 0x4000, "rw-", bytes(0x4000))
         controller = FakeProcessController([container_range], {})
-        winlicense3._unwrap_iat(MemoryRange(iat_base, iat_size, "rw-"),
-                                controller)
+        winlicense3._unwrap_iat(MemoryRange(iat_base, iat_size, "rw-"), 0,
+                                MemoryRange(0, 0, "r-x"), controller)
 
         self.assertTrue(controller.reads)
         for address, size in controller.reads:

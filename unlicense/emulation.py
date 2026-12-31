@@ -1,16 +1,16 @@
 import logging
 import struct
-from typing import Dict, Tuple, Any, Optional, cast
+from typing import Dict, List, Tuple, Any, Optional, cast
 
 from unicorn import (  # type: ignore
     Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_MODE_64, UC_PROT_READ,
     UC_PROT_WRITE, UC_PROT_ALL, UC_HOOK_MEM_UNMAPPED, UC_HOOK_BLOCK,
-    UC_HOOK_INTR)
+    UC_HOOK_INTR, UC_HOOK_CODE)
 from unicorn.x86_const import (  # type: ignore
     UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_EIP, UC_X86_REG_RSP,
     UC_X86_REG_RBP, UC_X86_REG_RIP, UC_X86_REG_MSR, UC_X86_REG_EAX,
-    UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8,
-    UC_X86_REG_R9)
+    UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+    UC_X86_REG_R8, UC_X86_REG_R9)
 
 from .dump_utils import pointer_size_to_fmt
 from .process_control import ProcessController, Architecture, ReadProcessMemoryError
@@ -96,6 +96,7 @@ def resolve_wrapped_api(
             0x30000000 if arch == Architecture.X86_32 else 0x20000000000,
             "heap_allocations": {},
             "resolved_address": None,
+            "captured_api": None,
         }
         uc.hook_add(UC_HOOK_MEM_UNMAPPED,
                     _unicorn_hook_unmapped,
@@ -106,13 +107,55 @@ def resolve_wrapped_api(
         uc.hook_add(UC_HOOK_INTR,
                     _unicorn_hook_interrupt,
                     user_data=emulation_context)
+        uc.hook_add(UC_HOOK_CODE,
+                    _unicorn_hook_code,
+                    user_data=emulation_context)
 
-        uc.emu_start(wrapper_start_addr,
-                     wrapper_start_addr + 1024,
-                     timeout=EMULATION_TIMEOUT_MICROSECONDS,
-                     count=MAX_EMULATION_INSTRUCTIONS)
+        # +1024 cuts off wrappers before they rebuild the API address. Stop
+        # at the end of the containing range instead when it is larger; a
+        # small range must not pull the limit back below +1024 because the
+        # next page often holds the wrapper itself.
+        until_addr = wrapper_start_addr + 1024
+        code_range = process_controller.find_range_by_address(
+            wrapper_start_addr)
+        if code_range is not None:
+            range_end = code_range.base + code_range.size
+            if range_end > until_addr:
+                until_addr = range_end
 
+        try:
+            uc.emu_start(wrapper_start_addr,
+                         until_addr,
+                         timeout=EMULATION_TIMEOUT_MICROSECONDS,
+                         count=MAX_EMULATION_INSTRUCTIONS)
+        except UcError as e:
+            LOG.debug("ERROR: %s", str(e))
+            if (emulation_context["resolved_address"] is None
+                    and emulation_context["captured_api"] is None):
+                pc = uc.reg_read(pc_register)
+                assert isinstance(pc, int)
+                sp = uc.reg_read(sp_register)
+                assert isinstance(sp, int)
+                bp = uc.reg_read(bp_register)
+                assert isinstance(bp, int)
+                LOG.debug("PC=%s", hex(pc))
+                LOG.debug("SP=%s", hex(sp))
+                LOG.debug("BP=%s", hex(bp))
+                diagnostic.update({
+                    "error": str(e),
+                    "pc": hex(pc),
+                    "sp": hex(sp),
+                    "bp": hex(bp),
+                })
+                return None
+
+        # The block hook export wins. Otherwise use the address captured from
+        # `or rax, rbx` in x64 wrappers.
         resolved_address = emulation_context["resolved_address"]
+        if resolved_address is None:
+            resolved_address = emulation_context["captured_api"]
+            if resolved_address is not None:
+                diagnostic["captured_address"] = hex(resolved_address)
         if resolved_address is None:
             pc = uc.reg_read(pc_register)
             assert isinstance(pc, int)
@@ -213,6 +256,44 @@ def _unicorn_hook_unmapped(uc: Uc, _access: Any, address: int, _size: int,
         diagnostic["unmapped_failure"] = hex(address)
         diagnostic["memory_error"] = str(e)
         return False
+
+
+def _unicorn_hook_code(uc: Uc, address: int, _size: int,
+                       emulation_context: Dict[str, Any]) -> None:
+    process_controller: ProcessController = emulation_context[
+        "process_controller"]
+    if process_controller.architecture != Architecture.X86_64:
+        return
+
+    try:
+        insn = bytes(uc.mem_read(address, 3))
+    except UcError:
+        return
+    # Themida 3.x rebuilds the API address with or rax, rbx.
+    if insn != b"\x48\x09\xd8":
+        return
+
+    rax = uc.reg_read(UC_X86_REG_RAX)
+    rbx = uc.reg_read(UC_X86_REG_RBX)
+    assert isinstance(rax, int)
+    assert isinstance(rbx, int)
+    candidate = rax | rbx
+    if candidate == 0:
+        return
+
+    try:
+        process_controller.read_process_memory(candidate, 1)
+        ranges = process_controller.enumerate_module_ranges(
+            process_controller.main_module_name)
+    except Exception:
+        return
+
+    for m_range in ranges:
+        if m_range.contains(candidate):
+            LOG.warning("%s (resolved) in module range", hex(candidate))
+            break
+
+    emulation_context["captured_api"] = candidate
 
 
 def _unicorn_hook_block(uc: Uc, address: int, _size: int,

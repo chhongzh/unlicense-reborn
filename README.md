@@ -197,7 +197,7 @@ signed-in users.
 
 Otherwise, install from source with `pip`:
 ```
-pip install git+https://github.com/whiteo/unlicense.git
+pip install git+https://github.com/chhongzh/unlicense-reborn.git
 ```
 
 You can also build the executable yourself by running PyInstaller against

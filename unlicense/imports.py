@@ -73,7 +73,6 @@ def find_wrapped_imports(
             continue
         had_nop = False
         if instruction.mnemonic in ["call", "jmp"]:
-            call_size = instruction.size
             op = instruction.operands[0]
         elif instruction.mnemonic == "nop":
             had_nop = True
@@ -82,7 +81,6 @@ def find_wrapped_imports(
                 i += 1
                 continue
             if instruction.mnemonic in ["call", "jmp"]:
-                call_size = instruction.size
                 op = instruction.operands[0]
             else:
                 i += 1
@@ -91,6 +89,7 @@ def find_wrapped_imports(
             i += 1
             continue
 
+        call_size = instruction.size
         slot_size = call_size + 1 if had_nop else call_size
         patchable = _call_site_is_patchable(text_section_data, i, slot_size)
         next_offset = i + (max(slot_size, PATCHED_INSTRUCTION_SIZE)

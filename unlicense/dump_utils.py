@@ -12,7 +12,18 @@ from typing import Any, Dict, List, Optional, Tuple
 import lief
 import pyscylla  # type: ignore
 
-from unlicense.lief_utils import lief_pe_data_directories, lief_pe_sections
+from unlicense.lief_utils import (
+    data_directory_iat,
+    data_directory_import_table,
+    data_directory_resource_table,
+    dll_dynamic_base,
+    header_relocs_stripped,
+    lief_pe_data_directories,
+    lief_pe_sections,
+    section_mem_execute,
+    section_name_str,
+    write_rebuilt_pe,
+)
 
 from .process_control import MemoryRange, ProcessController
 
@@ -138,7 +149,7 @@ def _neutralize_stale_vm_pointer_guards(dumped_path: str) -> List[int]:
          int(section.offset), int(section.size))
         for section in lief_pe_sections(binary)
         if section.has_characteristic(
-            lief.PE.SECTION_CHARACTERISTICS.MEM_EXECUTE)
+            section_mem_execute())
     ]
     del binary
 
@@ -188,8 +199,8 @@ def _restore_pristine_ranges_in_dump(
     protected_ranges = list(preserved_patch_ranges)
     protected_sections = set()
     for directory in lief_pe_data_directories(binary):
-        if directory.type not in (lief.PE.DATA_DIRECTORY.IMPORT_TABLE,
-                                  lief.PE.DATA_DIRECTORY.IAT):
+        if directory.type not in (data_directory_import_table(),
+                                  data_directory_iat()):
             continue
         if int(directory.rva) == 0:
             continue
@@ -253,15 +264,14 @@ def probe_text_sections(pe_file_path: str) -> Optional[List[MemoryRange]]:
     # Executable sections with "empty" or '.text*' names, which excludes
     # Themida/WinLicense's own sections
     for section in lief_pe_sections(binary):
-        section_name = section.fullname
+        section_name = section_name_str(section)
         stripped_section_name = section_name.replace(' ',
                                                      '').replace('\00', '')
         if len(stripped_section_name) > 0 and \
                 stripped_section_name not in [".text", ".textbss", ".textidx"]:
             break
 
-        if section.has_characteristic(
-                lief.PE.SECTION_CHARACTERISTICS.MEM_EXECUTE):
+        if section.has_characteristic(section_mem_execute()):
             LOG.debug("Probed .text section at (0x%x, 0x%x)",
                       section.virtual_address, section.virtual_size)
             text_sections += [
@@ -433,19 +443,15 @@ def _rebuild_pe(pe_file_path: str, output_file_path: str) -> None:
     _resolve_section_names(binary)
 
     # Disable ASLR
-    binary.header.add_characteristic(
-        lief.PE.HEADER_CHARACTERISTICS.RELOCS_STRIPPED)
-    binary.optional_header.remove(lief.PE.DLL_CHARACTERISTICS.DYNAMIC_BASE)
-    builder = lief.PE.Builder(binary)
-    builder.build_dos_stub(True)
-    builder.build_overlay(True)
-    builder.build()
-    builder.write(output_file_path)
+    binary.header.add_characteristic(header_relocs_stripped())
+    binary.optional_header.remove(dll_dynamic_base())
+    # Rebuild PE
+    write_rebuilt_pe(binary, output_file_path)
 
 
 def _resolve_section_names(binary: lief.PE.Binary) -> None:
     for data_dir in lief_pe_data_directories(binary):
-        if data_dir.type == lief.PE.DATA_DIRECTORY.RESOURCE_TABLE and \
+        if data_dir.type == data_directory_resource_table() and \
            data_dir.section is not None:
             LOG.debug(".rsrc section found (RVA=%s)",
                       hex(data_dir.section.virtual_address))
@@ -556,7 +562,7 @@ def _validate_dump(output_file_path: str, original_file_path: str,
                 "executable":
                 bool(
                     section.has_characteristic(
-                        lief.PE.SECTION_CHARACTERISTICS.MEM_EXECUTE)),
+                        section_mem_execute())),
             }
             sections.append(section_info)
             span = max(int(section.virtual_size), int(section.size), 1)
@@ -577,9 +583,9 @@ def _validate_dump(output_file_path: str, original_file_path: str,
         output_directories = list(lief_pe_data_directories(output))
         import_directory = next(
             (directory for directory in output_directories
-             if directory.type == lief.PE.DATA_DIRECTORY.IMPORT_TABLE), None)
+             if directory.type == data_directory_import_table()), None)
         iat_directory = next((directory for directory in output_directories
-                              if directory.type == lief.PE.DATA_DIRECTORY.IAT),
+                              if directory.type == data_directory_iat()),
                              None)
         report["import_directory_rva"] = hex(int(
             import_directory.rva)) if import_directory is not None else None
@@ -595,7 +601,7 @@ def _validate_dump(output_file_path: str, original_file_path: str,
             issues.append("rebuilt output has no import directory")
 
         output_has_resources = any(
-            directory.type == lief.PE.DATA_DIRECTORY.RESOURCE_TABLE
+            directory.type == data_directory_resource_table()
             and int(directory.rva) != 0 for directory in output_directories)
         report["output_has_resources"] = output_has_resources
 
@@ -614,7 +620,7 @@ def _validate_dump(output_file_path: str, original_file_path: str,
         original = lief.PE.parse(original_file_path)
         if original is not None:
             original_has_resources = any(
-                directory.type == lief.PE.DATA_DIRECTORY.RESOURCE_TABLE
+                directory.type == data_directory_resource_table()
                 and int(directory.rva) != 0
                 for directory in lief_pe_data_directories(original))
             report["original_has_resources"] = original_has_resources
@@ -647,20 +653,28 @@ def pointer_size_to_fmt(pointer_size: int) -> str:
     raise NotImplementedError("Platform not supported")
 
 
+# PE machine field. Compared as integers so lief 0.13 and 1.0 agree.
+IMAGE_FILE_MACHINE_I386 = 0x014C
+IMAGE_FILE_MACHINE_AMD64 = 0x8664
+
+
 def interpreter_can_dump_pe(pe_file_path: str) -> bool:
     current_platform = platform.machine()
     binary = lief.parse(pe_file_path)
-    pe_architecture = binary.header.machine
+    pe_architecture = int(binary.header.machine)
 
     if current_platform == "AMD64":
         bitness = struct.calcsize("P") * 8
         if bitness == 64:
-            return bool(pe_architecture == lief.PE.MACHINE_TYPES.AMD64)
+            # Only 64-bit PEs are supported
+            return pe_architecture == IMAGE_FILE_MACHINE_AMD64
         if bitness == 32:
-            return bool(pe_architecture == lief.PE.MACHINE_TYPES.I386)
+            # Only 32-bit PEs are supported
+            return pe_architecture == IMAGE_FILE_MACHINE_I386
         return False
 
     if current_platform == "x86":
-        return bool(pe_architecture == lief.PE.MACHINE_TYPES.I386)
+        # Only 32-bit PEs are supported
+        return pe_architecture == IMAGE_FILE_MACHINE_I386
 
     return False

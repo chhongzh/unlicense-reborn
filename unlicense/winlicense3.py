@@ -34,7 +34,8 @@ def fix_and_dump_pe(process_controller: ProcessController, pe_file_path: str,
     LOG.info("IAT found: %s-%s", hex(iat_addr), hex(iat_addr + iat_range.size))
 
     LOG.info("Resolving imports ...")
-    unwrap_res = _unwrap_iat(iat_range, process_controller)
+    unwrap_res = _unwrap_iat(iat_range, image_base, text_section_range,
+                              process_controller)
     if unwrap_res is None:
         LOG.error("IAT unwrapping failed")
         return
@@ -174,7 +175,12 @@ def _find_iat_from_code_sections(
             biggest_chunk_size = current_chunk_size
 
     iat_candidate_addr = ordered_ptr_list[biggest_chunk_index]
-    iat_candidate_size = (biggest_chunk_size + 1) * pointer_size
+    # The chunk counter is a number of pointer steps, not a byte length.
+    # A size of 0 still means "no adjacent pointers", which unwrap rejects.
+    if biggest_chunk_size == 0:
+        iat_candidate_size = 0
+    else:
+        iat_candidate_size = (biggest_chunk_size + 1) * pointer_size
     return MemoryRange(iat_candidate_addr, iat_candidate_size, "r--")
 
 
@@ -238,7 +244,8 @@ def _find_iat_start(data: bytes, exports: Dict[int, Dict[str, Any]],
 
 
 def _unwrap_iat(
-        iat_range: MemoryRange,
+        iat_range: MemoryRange, image_base: int,
+        text_section_range: MemoryRange,
         process_controller: ProcessController) -> Optional[Tuple[int, int]]:
     """
     Resolve wrapped imports from the IAT and fix it in the target process.
@@ -260,6 +267,9 @@ def _unwrap_iat(
     resolved_import_count = 0
     successive_failures = 0
     last_resolution_offset = 0
+    # Import thunks live outside the original code section.
+    code_begin = image_base + text_section_range.base
+    code_end = code_begin + text_section_range.size
     iat_end = iat_range.base + iat_range.size
     current_addr = iat_range.base
     while current_addr < iat_end:
@@ -284,6 +294,28 @@ def _unwrap_iat(
                     # Note: When TLS callbacks are used, `kernel32.ExitProcess`
                     # is hooked via the IAT and thus might not resolved properly.
                     new_iat_data += struct.pack(ptr_format, exit_process_addr)
+                    LOG.warning(
+                        "A resolved API wasn't an export, thunk=%s resolved=%s, "
+                        "replaced with 'kernel32.ExitProcess'",
+                        hex(wrapper_start),
+                        hex(resolved_api) if isinstance(resolved_api, int) else None)
+                    # A pointer into the original code is past the IAT. Two
+                    # missed resolutions in a row is the older end signal.
+                    in_text = code_begin <= wrapper_start < code_end
+                    missed = (resolved_api is None and
+                              successive_failures >= IAT_MAX_SUCCESSIVE_FAILURES)
+                    if in_text or missed:
+                        if in_text:
+                            LOG.info("Found import table end")
+                        # Remove the last elements (on a slot boundary)
+                        new_iat_data = new_iat_data[:last_resolution_offset]
+                        # Ensure the range is writable
+                        process_controller.set_memory_protection(
+                            iat_range.base, len(new_iat_data), "rw-")
+                        # Update IAT
+                        process_controller.write_process_memory(
+                            iat_range.base, list(new_iat_data))
+                        return len(new_iat_data), resolved_import_count
                 else:
                     LOG.debug("Resolved API: %s -> %s", hex(wrapper_start),
                               hex(resolved_api))
@@ -291,19 +323,7 @@ def _unwrap_iat(
                     resolved_import_count += 1
                     last_resolution_offset = len(new_iat_data)
                     if successive_failures > 0:
-                        LOG.warning(
-                            "A resolved API wasn't an export, "
-                            "it's been replaced with 'kernel32.ExitProcess'.")
                         successive_failures = 0
-
-                # Dumb check to detect the "end" of the IAT
-                if resolved_api is None and successive_failures >= IAT_MAX_SUCCESSIVE_FAILURES:
-                    new_iat_data = new_iat_data[:last_resolution_offset]
-                    process_controller.set_memory_protection(
-                        iat_range.base, len(new_iat_data), "rw-")
-                    process_controller.write_process_memory(
-                        iat_range.base, list(new_iat_data))
-                    return len(new_iat_data), resolved_import_count
             elif wrapper_start in exports_dict:
                 # Not wrapped, add as is
                 new_iat_data += struct.pack(ptr_format, wrapper_start)

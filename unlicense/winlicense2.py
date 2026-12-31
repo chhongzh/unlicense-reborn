@@ -2,8 +2,9 @@ import json
 import logging
 import re
 import struct
+from bisect import bisect_right
 from pathlib import Path
-from typing import Callable, Dict, List, Tuple, Any, Optional
+from typing import (Callable, Dict, List, Optional, Set, Tuple, Any)
 
 from capstone import (  # type: ignore
     Cs, CS_ARCH_X86, CS_MODE_32, CS_MODE_64)
@@ -16,7 +17,7 @@ from .dump_utils import dump_pe, pointer_size_to_fmt
 from .emulation import resolve_wrapped_api
 from .function_hashing import compute_function_hash, EMPTY_FUNCTION_HASH
 from .process_control import (ProcessController, Architecture, MemoryRange,
-                              ReadProcessMemoryError)
+                              ReadProcessMemoryError, WriteProcessMemoryError)
 from .runtime_modules import materialize_loaded_runtime_modules
 
 LOG = logging.getLogger(__name__)
@@ -212,12 +213,20 @@ def fix_and_dump_pe(
                                                 process_controller)
 
     LOG.info("Resolving imports ...")
+    wrapper_to_api: Dict[int, int] = {}
     wrapper_diagnostics = _resolve_imports(
         api_to_calls, wrapper_set, export_hashes, exports_dict, md,
         process_controller, native_trace_timeout, active_wrapper_probe,
         active_probe_timeout, image_base, probe_process_factory,
-        runtime_wrapper_set)
+        runtime_wrapper_set, wrapper_to_api)
     LOG.info("Imports resolved: %d", len(api_to_calls))
+
+    # Themida 2.x also stores direct pointers to its runtime import stubs in
+    # tables inside the image. They are not call sites, so the scanner above
+    # cannot see them, but a dump crashes on the first indirect call.
+    _collect_pointer_table_imports(api_to_calls, wrapper_to_api, exports_dict,
+                                   image_base, process_controller)
+    LOG.info("Imports including pointer tables: %d", len(api_to_calls))
 
     # Bundled DLLs may be materialized only while the protected process is
     # alive and removed again during teardown. Preserve local modules now,
@@ -252,22 +261,29 @@ def fix_and_dump_pe(
     try:
         iat_addr, iat_size = _generate_new_iat_in_process(
             api_to_calls, text_section_range.base, process_controller)
+        preserved_patch_ranges: List[Tuple[int, int]] = []
         if iat_size:
             LOG.info("Generated the fake IAT at %s, size=%s", hex(iat_addr),
                      hex(iat_size))
+            # In-image `jmp [iat]` stubs let five-byte call sites and stored
+            # wrapper pointers reach the new IAT without depending on
+            # Themida's private allocation.
+            api_to_stub = _write_import_stubs(api_to_calls, iat_addr,
+                                              image_base, oep, pe_file_path,
+                                              process_controller)
             # Replace detected references to wrappers or imports
             LOG.info("Patching call and jmp sites ...")
-            _fix_import_references_in_process(api_to_calls, iat_addr,
-                                              process_controller)
+            preserved_patch_ranges = _fix_import_references_in_process(
+                api_to_calls, iat_addr, process_controller, api_to_stub)
+            _redirect_stored_import_pointers(api_to_calls, wrapper_to_api,
+                                             iat_addr, api_to_stub,
+                                             process_controller)
         else:
             LOG.warning("No reliable imports were resolved; preserving all "
                         "original call sites and rebuilding without a fake "
                         "IAT")
 
         LOG.info("Dumping PE with OEP=%s ...", hex(oep))
-        preserved_patch_ranges = [(call_address, 6)
-                                  for call_sites in api_to_calls.values()
-                                  for call_address, _, _ in call_sites]
         dump_pe(process_controller, pe_file_path, image_base, oep, iat_addr,
                 iat_size, True, pristine_ranges, preserved_patch_ranges,
                 output_file_path)
@@ -356,9 +372,13 @@ def _resolve_imports(
                                              Tuple[Optional[ProcessController],
                                                    Optional[int]]]] = None,
     runtime_wrapper_set: Optional[WrapperSet] = None,
+    resolved_wrappers_out: Optional[Dict[int, int]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Resolve potential import wrappers by hash-matching or emulation.
+
+    When `resolved_wrappers_out` is given it receives the wrapper address to
+    export address map, including sites resolved through native tracing.
     """
     arch = process_controller.architecture
     page_size = process_controller.page_size
@@ -557,6 +577,8 @@ def _resolve_imports(
                 (call_addr, int(record["call_size"]), bool(record["is_jump"]),
                  _site_patchable_from_record(record)))
             record_resolution(record, method, resolved_addr)
+            resolved_wrappers[int(record["wrapper_address"], 16)] = \
+                resolved_addr
 
     def merge_observed_imports(observations: List[Dict[str, Any]]) -> int:
         """Merge dynamically observed, safely patchable import call sites."""
@@ -589,9 +611,10 @@ def _resolve_imports(
                     f"call site is no longer readable: {error}"
                 continue
 
-            # Revalidate the exact six-byte patch window on the host. Plain
-            # five-byte E8 calls are intentionally rejected because replacing
-            # them with FF15/FF25 would overwrite the next instruction.
+            # Revalidate the patch window on the host. A six-byte window
+            # takes FF15/FF25 in place; a plain five-byte relative call or
+            # jump is only same-size replaceable with a relative branch into
+            # the API's import stub, and is left untouched without one.
             expected_size = 0
             if call_bytes[:2] == b"\x90\xe8" and len(call_bytes) >= 7:
                 expected_size = 5
@@ -604,13 +627,19 @@ def _resolve_imports(
                 # CALL [EBP+disp32]) has the six-byte window required for an
                 # in-place FF 15 [absolute IAT] replacement.
                 expected_size = 6
-            elif (call_bytes[:1] == b"\xe8" and len(call_bytes) >= 6
-                  and call_bytes[5] in (0x90, 0xcc)):
+            elif call_bytes[:1] in (b"\xe8", b"\xe9") and \
+                    len(call_bytes) >= 5:
                 expected_size = 5
             if expected_size == 0 or call_size != expected_size:
                 observation["rejection_reason"] = \
                     "call site no longer has a safe Themida patch window"
                 continue
+
+            slot_size = call_size
+            if call_bytes[:1] == b"\x90" and call_bytes[1:2] in (b"\xe8",
+                                                               b"\xe9"):
+                slot_size += 1
+            patchable = _call_site_is_patchable(call_bytes, 0, slot_size)
 
             existing_addr = existing_by_call.get(call_addr)
             if existing_addr is not None:
@@ -624,7 +653,7 @@ def _resolve_imports(
                 continue
 
             api_to_calls[resolved_addr].append(
-                (call_addr, call_size, instr_was_jmp, True))
+                (call_addr, call_size, instr_was_jmp, patchable))
             existing_by_call[call_addr] = resolved_addr
             observation["accepted"] = True
             accepted += 1
@@ -690,6 +719,8 @@ def _resolve_imports(
                  bool(runtime_record["is_jump"]),
                  _site_patchable_from_record(runtime_record)))
             existing_calls[call_addr] = resolved_addr
+            resolved_wrappers[int(runtime_record["wrapper_address"], 16)] = \
+                resolved_addr
             runtime_resolved += 1
         if process_controller.last_wrapper_trace_stats is not None:
             process_controller.last_wrapper_trace_stats[
@@ -767,6 +798,8 @@ def _resolve_imports(
                 if probe_controller is not None:
                     probe_controller.terminate_process()
 
+    if resolved_wrappers_out is not None:
+        resolved_wrappers_out.update(resolved_wrappers)
     return diagnostics
 
 
@@ -994,27 +1027,42 @@ def _site_patchable_from_record(record: Dict[str, Any]) -> bool:
 
 def _fix_import_references_in_process(
         api_to_calls: ImportToCallSiteDict, iat_addr: int,
-        process_controller: ProcessController) -> None:
+        process_controller: ProcessController,
+        api_to_stub: Optional[Dict[int, int]] = None
+) -> List[Tuple[int, int]]:
     """
     Replace resolved wrapper call sites with call/jmp to the new IAT (that
     contains resolved imports). Call sites may live outside the original .text
     section, so each page is made writable before patching and restored
     afterwards; patches are batched to cut down RPC round-trips.
+
+    Sites too short for a six-byte `call/jmp [imm32]` fall back to a five-byte
+    relative branch into the API's import stub when one is available.
+
+    Returns the patched (address, size) ranges.
     """
     arch = process_controller.architecture
     ptr_size = process_controller.pointer_size
+    stubs = api_to_stub or {}
     changed_pages: Dict[int, str] = {}
     checked_pages = set()
     patches: List[Tuple[int, List[int]]] = []
+    patched_ranges: List[Tuple[int, int]] = []
     skipped = 0
     try:
-        for i, call_addrs in enumerate(api_to_calls.values()):
-            for call_addr, _, instr_was_jmp, patchable in call_addrs:
-                if not patchable:
+        for i, (api_addr, call_addrs) in enumerate(api_to_calls.items()):
+            iat_slot = iat_addr + i * ptr_size
+            stub_addr = stubs.get(api_addr)
+            for call_addr, call_size, instr_was_jmp, patchable in call_addrs:
+                span = (max(call_size, PATCHED_INSTRUCTION_SIZE)
+                        if patchable else call_size)
+                patch = _encode_import_site(call_addr, span, instr_was_jmp,
+                                            iat_slot, stub_addr, arch)
+                if patch is None:
                     skipped += 1
                     LOG.debug(
-                        "Leaving call site %s unchanged: too short to hold "
-                        "the replacement instruction", hex(call_addr))
+                        "Leaving call site %s unchanged: no safe encoding "
+                        "for a %d-byte site", hex(call_addr), call_size)
                     continue
                 page_base = call_addr - call_addr % process_controller.page_size
                 if page_base not in checked_pages:
@@ -1029,26 +1077,8 @@ def _fix_import_references_in_process(
                                 "failed to make import call page writable at "
                                 f"{hex(page_base)}")
                         changed_pages[page_base] = protection
-
-                if arch == Architecture.X86_32:
-                    # Absolute
-                    operand = iat_addr + i * ptr_size
-                    fmt = "<I"
-                elif arch == Architecture.X86_64:
-                    # RIP-relative
-                    operand = iat_addr + i * ptr_size - (call_addr + 6)
-                    fmt = "<i"
-                else:
-                    raise NotImplementedError(
-                        f"Unsupported architecture: {arch}")
-
-                if instr_was_jmp:
-                    # jmp [iat_addr + i * ptr_size]
-                    new_instr = bytes([0xFF, 0x25]) + struct.pack(fmt, operand)
-                else:
-                    # call [iat_addr + i * ptr_size]
-                    new_instr = bytes([0xFF, 0x15]) + struct.pack(fmt, operand)
-                patches.append((call_addr, list(new_instr)))
+                patches.append((call_addr, list(patch)))
+                patched_ranges.append((call_addr, len(patch)))
         process_controller.write_multiple_process_memory(patches)
     finally:
         for page_base, protection in changed_pages.items():
@@ -1059,3 +1089,324 @@ def _fix_import_references_in_process(
     if skipped:
         LOG.info("Left %d call sites unchanged to avoid corrupting neighbours",
                  skipped)
+    return patched_ranges
+
+
+def _collect_pointer_table_imports(
+        api_to_calls: ImportToCallSiteDict, wrapper_to_api: Dict[int, int],
+        exports_dict: Dict[int, Dict[str, Any]], image_base: int,
+        process_controller: ProcessController) -> None:
+    """
+    Themida 2.x keeps a table of direct pointers at its runtime import stubs.
+    Those stubs live in a private allocation and are not part of the image, so
+    a dump crashes on the first indirect call through the table.
+    """
+    known = dict(wrapper_to_api)
+    for api_addr in api_to_calls:
+        known[api_addr] = api_addr
+
+    image_end = image_base
+    chunks: List[Tuple[int, bytes]] = []
+    for mem_range in process_controller.main_module_ranges:
+        image_end = max(image_end, mem_range.base + mem_range.size)
+        try:
+            raw = process_controller.read_process_memory(mem_range.base,
+                                                         mem_range.size)
+        except ReadProcessMemoryError:
+            continue
+        chunks.append((mem_range.base, raw))
+
+    ptr_size = process_controller.pointer_size
+    ptr_fmt = pointer_size_to_fmt(ptr_size)
+    seeds = _slots_matching(chunks, ptr_size, ptr_fmt, set(known))
+    resolved_slots = {addr for addr, _ in seeds}
+    added = 0
+    for _ in range(8):
+        nearby = _slots_near(chunks, ptr_size, ptr_fmt, sorted(resolved_slots),
+                             0x14)
+        grew = False
+        seen_values = set()
+        for slot_addr, value in nearby:
+            if slot_addr in resolved_slots or value in seen_values:
+                continue
+            if image_base <= value < image_end or value < 0x10000:
+                continue
+            seen_values.add(value)
+            api_addr = known.get(value)
+            if api_addr is None:
+                api_addr = _resolve_stub_pointer(value, exports_dict,
+                                                 process_controller)
+            if api_addr is None or api_addr not in exports_dict:
+                continue
+            known[value] = api_addr
+            resolved_slots.add(slot_addr)
+            if api_addr not in api_to_calls:
+                api_to_calls[api_addr] = []
+                added += 1
+            grew = True
+        if not grew:
+            break
+
+    # Remember newly discovered stub addresses for the later rewrite.
+    wrapper_to_api.update(
+        {value: api for value, api in known.items() if value != api})
+    LOG.info("Pointer-table imports added: %d", added)
+
+
+def _slots_matching(chunks: List[Tuple[int, bytes]], ptr_size: int,
+                    ptr_fmt: str,
+                    values: set) -> List[Tuple[int, int]]:
+    found = []
+    for base, raw in chunks:
+        limit = len(raw) - ptr_size + 1
+        for offset in range(0, limit, ptr_size):
+            value = struct.unpack_from(ptr_fmt, raw, offset)[0]
+            if value in values:
+                found.append((base + offset, value))
+    return found
+
+
+def _slots_near(chunks: List[Tuple[int, bytes]], ptr_size: int, ptr_fmt: str,
+                sorted_slots: List[int],
+                window: int) -> List[Tuple[int, int]]:
+    found = []
+    if not sorted_slots:
+        return found
+    for base, raw in chunks:
+        limit = len(raw) - ptr_size + 1
+        for offset in range(0, limit, ptr_size):
+            slot_addr = base + offset
+            index = bisect_right(sorted_slots, slot_addr)
+            near = False
+            if index < len(sorted_slots) and sorted_slots[
+                    index] - slot_addr <= window:
+                near = True
+            if index > 0 and slot_addr - sorted_slots[index - 1] <= window:
+                near = True
+            if not near:
+                continue
+            value = struct.unpack_from(ptr_fmt, raw, offset)[0]
+            found.append((slot_addr, value))
+    return found
+
+
+def _resolve_stub_pointer(
+        stub_addr: int, exports_dict: Dict[int, Dict[str, Any]],
+        process_controller: ProcessController) -> Optional[int]:
+    ptr_size = process_controller.pointer_size
+    ptr_fmt = pointer_size_to_fmt(ptr_size)
+    try:
+        raw = process_controller.read_process_memory(stub_addr, 8)
+    except ReadProcessMemoryError:
+        return None
+
+    api_addr = None
+    if ptr_size == 4 and raw[:2] == b"\xff\x25":
+        slot_addr = struct.unpack_from("<I", raw, 2)[0]
+        try:
+            api_addr = struct.unpack(
+                ptr_fmt,
+                process_controller.read_process_memory(slot_addr,
+                                                       ptr_size))[0]
+        except ReadProcessMemoryError:
+            api_addr = None
+    elif ptr_size == 4 and raw[0] == 0xB8 and raw[5:7] == b"\xff\xe0":
+        api_addr = struct.unpack_from("<I", raw, 1)[0]
+
+    if api_addr in exports_dict:
+        return api_addr
+
+    emulated = resolve_wrapped_api(stub_addr, process_controller)
+    if emulated in exports_dict:
+        return emulated
+    return None
+
+
+def _write_import_stubs(
+        api_to_calls: ImportToCallSiteDict, iat_addr: int, image_base: int,
+        oep: int, pe_file_path: str,
+        process_controller: ProcessController) -> Dict[int, int]:
+    """
+    Write one `jmp [iat]` stub per API. Five-byte call sites branch here,
+    and stored pointers are rewritten to these addresses.
+    """
+    ptr_size = process_controller.pointer_size
+    arch = process_controller.architecture
+    stub_stride = 8
+    stub_bytes_len = len(api_to_calls) * stub_stride
+    cave_addr = _claim_import_stub_cave(process_controller, image_base, oep,
+                                        pe_file_path, stub_bytes_len)
+    if cave_addr is None or stub_bytes_len == 0:
+        return {}
+
+    api_to_stub: Dict[int, int] = {}
+    blob = bytearray()
+    for index, api_addr in enumerate(api_to_calls):
+        stub_addr = cave_addr + index * stub_stride
+        iat_slot = iat_addr + index * ptr_size
+        api_to_stub[api_addr] = stub_addr
+        if arch == Architecture.X86_32:
+            insn = bytes([0xFF, 0x25]) + struct.pack("<I", iat_slot)
+        elif arch == Architecture.X86_64:
+            disp = iat_slot - (stub_addr + 6)
+            insn = bytes([0xFF, 0x25]) + struct.pack("<i", disp)
+        else:
+            raise NotImplementedError(f"Unsupported architecture: {arch}")
+        blob += insn + b"\x90" * (stub_stride - len(insn))
+    try:
+        process_controller.write_process_memory(cave_addr, list(blob))
+    except WriteProcessMemoryError:
+        LOG.info("Failed to write import stubs")
+        return {}
+
+    LOG.info("Import stub cave at %s", hex(cave_addr))
+    return api_to_stub
+
+
+def _redirect_stored_import_pointers(
+        api_to_calls: ImportToCallSiteDict, wrapper_to_api: Dict[int, int],
+        iat_addr: int, api_to_stub: Dict[int, int],
+        process_controller: ProcessController) -> None:
+    """
+    Point stored wrapper/API addresses at in-image jump stubs. The stubs go
+    through the IAT, so the dump does not depend on Themida's private
+    allocation or on the system DLLs' load addresses.
+    """
+    if not api_to_stub:
+        LOG.info("No cave for import stubs, leaving stored pointers")
+        return
+
+    ptr_size = process_controller.pointer_size
+    stub_stride = 8
+    cave_addr = min(api_to_stub.values())
+    stub_bytes_len = len(api_to_calls) * stub_stride
+    value_to_stub = dict(api_to_stub)
+    for wrapper_addr, api_addr in wrapper_to_api.items():
+        stub_addr = value_to_stub.get(api_addr)
+        if stub_addr is not None:
+            value_to_stub[wrapper_addr] = stub_addr
+
+    ptr_fmt = pointer_size_to_fmt(ptr_size)
+    rewritten = 0
+    for mem_range in process_controller.main_module_ranges:
+        if cave_addr <= mem_range.base < cave_addr + stub_bytes_len:
+            continue
+        try:
+            raw = process_controller.read_process_memory(mem_range.base,
+                                                         mem_range.size)
+        except ReadProcessMemoryError:
+            continue
+        limit = len(raw) - ptr_size + 1
+        for offset in range(0, limit, ptr_size):
+            value = struct.unpack_from(ptr_fmt, raw, offset)[0]
+            stub_addr = value_to_stub.get(value)
+            if stub_addr is None or stub_addr == value:
+                continue
+            slot_addr = mem_range.base + offset
+            if iat_addr <= slot_addr < iat_addr + len(api_to_calls) * ptr_size:
+                continue
+            _write_pointer(process_controller, slot_addr, stub_addr, ptr_fmt)
+            rewritten += 1
+
+    LOG.info("Redirected stored import pointers: %d", rewritten)
+
+
+def _claim_import_stub_cave(process_controller: ProcessController,
+                            image_base: int, oep: int, pe_file_path: str,
+                            size: int) -> Optional[int]:
+    """
+    Themida's entry section is a usable cave, but after unpacking it may be
+    unreadable or split into ranges smaller than the stub block. Take the
+    cave from the on-disk section table and make it writable.
+    """
+    if size <= 0:
+        return None
+
+    for candidate in _import_stub_caves(image_base, oep, pe_file_path, size):
+        try:
+            if process_controller.set_memory_protection(candidate, size,
+                                                        "rwx"):
+                return candidate
+        except Exception as ex:
+            LOG.debug("Import stub cave %s rejected: %s", hex(candidate), ex)
+    return None
+
+
+def _import_stub_caves(image_base: int, oep: int, pe_file_path: str,
+                       size: int) -> List[int]:
+    with open(pe_file_path, "rb") as pe_file:
+        pe_file.seek(0x3C)
+        e_lfanew = struct.unpack("<I", pe_file.read(4))[0]
+        pe_file.seek(e_lfanew + 6)
+        number_of_sections = struct.unpack("<H", pe_file.read(2))[0]
+        pe_file.seek(e_lfanew + 20)
+        size_of_optional = struct.unpack("<H", pe_file.read(2))[0]
+        pe_file.seek(e_lfanew + 24 + 16)
+        ep_rva = struct.unpack("<I", pe_file.read(4))[0]
+        pe_file.seek(e_lfanew + 24 + size_of_optional)
+        sections = []
+        for _ in range(number_of_sections):
+            header = pe_file.read(40)
+            virtual_size, virtual_addr = struct.unpack_from("<II", header, 8)
+            characteristics = struct.unpack_from("<I", header, 36)[0]
+            sections.append((virtual_addr, virtual_size, characteristics))
+
+    oep_rva = oep - image_base
+    ranked = []
+    for virtual_addr, virtual_size, characteristics in sections:
+        if virtual_size < size:
+            continue
+        if virtual_addr <= oep_rva < virtual_addr + virtual_size:
+            continue
+        holds_entry = virtual_addr <= ep_rva < virtual_addr + virtual_size
+        executable = (characteristics & 0x20000000) != 0
+        ranked.append((holds_entry, executable, virtual_addr))
+
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [image_base + virtual_addr for _, _, virtual_addr in ranked]
+
+
+def _write_pointer(process_controller: ProcessController, addr: int,
+                   value: int, ptr_fmt: str) -> None:
+    data = list(struct.pack(ptr_fmt, value))
+    try:
+        process_controller.write_process_memory(addr, data)
+    except WriteProcessMemoryError:
+        process_controller.set_memory_protection(addr,
+                                                 process_controller.page_size,
+                                                 "rwx")
+        process_controller.write_process_memory(addr, data)
+
+
+def _encode_import_site(call_addr: int, call_size: int, instr_was_jmp: bool,
+                        iat_slot: int, stub_addr: Optional[int],
+                        arch: Architecture) -> Optional[bytes]:
+    """
+    Encode a call or jmp that fits in `call_size` bytes. `call/jmp [imm32]`
+    is 6 bytes, so a 5-byte site branches to the API's `jmp [iat]` stub
+    instead of overwriting the next instruction.
+    """
+    if arch == Architecture.X86_32:
+        operand = iat_slot
+        fmt = "<I"
+    elif arch == Architecture.X86_64:
+        operand = iat_slot - (call_addr + 6)
+        fmt = "<i"
+    else:
+        raise NotImplementedError(f"Unsupported architecture: {arch}")
+
+    if instr_was_jmp:
+        indirect = bytes([0xFF, 0x25]) + struct.pack(fmt, operand)
+    else:
+        indirect = bytes([0xFF, 0x15]) + struct.pack(fmt, operand)
+
+    if call_size >= len(indirect):
+        return indirect + b"\x90" * (call_size - len(indirect))
+    if call_size != 5 or stub_addr is None:
+        return None
+
+    displacement = stub_addr - (call_addr + 5)
+    if displacement < -0x80000000 or displacement > 0x7FFFFFFF:
+        return None
+    opcode = 0xE9 if instr_was_jmp else 0xE8
+    return bytes([opcode]) + struct.pack("<i", displacement)

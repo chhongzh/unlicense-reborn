@@ -81,11 +81,22 @@ class FakeProcessController(ProcessController):
             address: int,
             include_data: bool = False) -> Optional[MemoryRange]:
         page_base = address - address % self.page_size
-        page = self.pages.get(page_base)
-        if page is None:
+        if page_base not in self.pages:
             return None
-        return MemoryRange(page_base, len(page), "r-x",
-                           page if include_data else None)
+        # Real controllers report whole regions, not single pages: merge
+        # adjacent fixture pages into one range.
+        start = page_base
+        while start - self.page_size in self.pages:
+            start -= self.page_size
+        end = page_base
+        while end + self.page_size in self.pages:
+            end += self.page_size
+        size = end - start + len(self.pages[end])
+        data = None
+        if include_data:
+            data = b"".join(self.pages[base]
+                            for base in range(start, end + 1, self.page_size))
+        return MemoryRange(start, size, "r-x", data)
 
     def find_export_by_name(self, module_name: str,
                             export_name: str) -> Optional[int]:
@@ -668,12 +679,15 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         self.assertEqual(1, controller.last_wrapper_trace_stats[
             "runtimeCandidateResolutions"])
 
-    def test_native_trace_preserves_unpatchable_plain_five_byte_call(
+    def test_native_trace_accepts_plain_five_byte_call_for_stub_patch(
             self) -> None:
         call_site = 0x401000
         target_api = 0x77003000
+        iat_address = 0x6400000
+        stub_address = 0x409000
+        original = _relative_branch(0xe8, call_site, target_api)
         call_page = bytearray(0x1000)
-        call_page[0:5] = _relative_branch(0xe8, call_site, target_api)
+        call_page[0:5] = original
         call_page[5] = 0x55
         controller = FakeProcessController(
             {call_site: bytes(call_page)}, {target_api: {
@@ -696,9 +710,21 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         _resolve_imports(imports, set(), None, controller.exports,
                          disassembler, controller, 250, False)
 
-        self.assertEqual({}, imports)
-        self.assertIn("safe Themida patch window",
-                      controller.last_observed_imports[0]["rejection_reason"])
+        self.assertEqual({target_api: [(call_site, 5, False, False)]},
+                         imports)
+        self.assertTrue(controller.last_observed_imports[0]["accepted"])
+
+        # Without an import stub the five-byte site must stay untouched.
+        _fix_import_references_in_process(imports, iat_address, controller)
+        self.assertEqual(original, controller.pages[call_site][:5])
+        self.assertEqual(0x55, controller.pages[call_site][5])
+
+        # With a stub the call becomes a same-size branch to the stub.
+        _fix_import_references_in_process(imports, iat_address, controller,
+                                          {target_api: stub_address})
+        self.assertEqual(_relative_branch(0xe8, call_site, stub_address),
+                         controller.pages[call_site][:5])
+        self.assertEqual(0x55, controller.pages[call_site][5])
 
     def test_native_trace_accepts_and_patches_frame_relative_import_call(
             self) -> None:

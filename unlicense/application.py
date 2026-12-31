@@ -220,10 +220,15 @@ def _force_run_as_invoker() -> None:
 def _wait_for_event_with_progress(event: threading.Event,
                                   timeout_seconds: float,
                                   description: str,
-                                  progress_interval: float = 5.0) -> bool:
+                                  progress_interval: float = 5.0,
+                                  exit_event: Optional[threading.Event] = None
+                                  ) -> bool:
     deadline = time.monotonic() + max(0.0, timeout_seconds)
     started = time.monotonic()
     while True:
+        if exit_event is not None and exit_event.is_set():
+            LOG.error("Process exited while waiting for %s", description)
+            return False
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return event.is_set()
@@ -267,7 +272,8 @@ def _create_primary_process(
                 pe_path, text_section_ranges, notify_oep, verbose=verbose)
             if _wait_for_event_with_progress(
                     oep_reached, max(0.1, startup_wait_seconds),
-                    f"primary target attempt {attempt}/{attempts}"):
+                    f"primary target attempt {attempt}/{attempts}",
+                    exit_event=controller.process_exited):
                 return (controller, int(state["image_base"]),
                         int(state["oep"]), bool(state["dotnet"]))
             LOG.warning(

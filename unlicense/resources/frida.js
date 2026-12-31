@@ -30,7 +30,7 @@ function info(message) {
 }
 
 function releaseLoaderLock() {
-    const ldrUnlockLoaderLockAddr = Module.findExportByName('ntdll', 'LdrUnlockLoaderLock');
+    const ldrUnlockLoaderLockAddr = findExport('ntdll', 'LdrUnlockLoaderLock');
     if (ldrUnlockLoaderLockAddr === null) {
         log('Warning: ntdll!LdrUnlockLoaderLock not found');
         return;
@@ -58,7 +58,7 @@ function releaseLoaderLock() {
 }
 
 function winFunction(moduleName, exportName, retType, argTypes) {
-    const address = Module.findExportByName(moduleName, exportName);
+    const address = findExport(moduleName, exportName);
     if (address == null) {
         return null;
     }
@@ -164,6 +164,113 @@ function removeOepTracingHooks() {
     oepTracingListeners = [];
 }
 
+// Frida 17 removed Module.findExportByName and Process.enumerateRangesSync.
+function findExport(moduleName, exportName) {
+    if (typeof Module.findExportByName === "function") {
+        return Module.findExportByName(moduleName, exportName);
+    }
+
+    const mod = Process.findModuleByName(moduleName);
+    if (mod == null) {
+        return null;
+    }
+    return mod.findExportByName(exportName);
+}
+
+function enumerateRanges(protection) {
+    if (typeof Process.enumerateRangesSync === "function") {
+        return Process.enumerateRangesSync(protection);
+    }
+    return Process.enumerateRanges(protection);
+}
+
+function enumerateReadableRanges() {
+    return enumerateRanges("r--");
+}
+
+function readByteArray(address, size) {
+    if (typeof Memory.readByteArray === "function") {
+        return Memory.readByteArray(address, size);
+    }
+    return address.readByteArray(size);
+}
+
+function writeByteArray(address, bytes) {
+    if (typeof Memory.writeByteArray === "function") {
+        return Memory.writeByteArray(address, bytes);
+    }
+    return address.writeByteArray(bytes);
+}
+
+function addressInOepRanges(dumpedModule, address, expectedOepRanges) {
+    for (let i = 0; i < expectedOepRanges.length; i++) {
+        const oepRange = expectedOepRanges[i];
+        const sectionRange = {
+            base: dumpedModule.base.add(oepRange[0]),
+            size: oepRange[1]
+        };
+        if (rangeContainsAddress(sectionRange, address)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+let rtlLookupFunctionEntry = null;
+const rtlLookupImageBase = Memory.alloc(Process.pointerSize);
+
+function lookupFunctionStart(address) {
+    if (rtlLookupFunctionEntry == null) {
+        const lookup = findExport("ntdll", "RtlLookupFunctionEntry");
+        if (lookup == null) {
+            return null;
+        }
+        rtlLookupFunctionEntry = new NativeFunction(
+            lookup, "pointer", ["pointer", "pointer", "pointer"]);
+    }
+    const entry = rtlLookupFunctionEntry(address, rtlLookupImageBase, ptr(0));
+    if (entry.isNull()) {
+        return null;
+    }
+    return rtlLookupImageBase.readPointer().add(entry.readU32());
+}
+
+// The first fault with RIP inside the decrypted section is a callee. The
+// entry is the outermost function still on the stack.
+function resolveX64Oep(dumpedModule, pc, sp, expectedOepRanges) {
+    let chosen = pc;
+
+    for (let i = 0; i < 48; i++) {
+        let value;
+        try {
+            value = sp.add(i * 8).readPointer();
+        } catch (error) {
+            break;
+        }
+        if (!addressInOepRanges(dumpedModule, value, expectedOepRanges)) {
+            continue;
+        }
+        try {
+            if (value.sub(5).readU8() !== 0xE8) {
+                continue;
+            }
+        } catch (error) {
+            continue;
+        }
+        const start = lookupFunctionStart(value);
+        if (start != null && addressInOepRanges(dumpedModule, start, expectedOepRanges)) {
+            chosen = start;
+        }
+    }
+    if (chosen.equals(pc)) {
+        const start = lookupFunctionStart(pc);
+        if (start != null) {
+            chosen = start;
+        }
+    }
+    return chosen;
+}
+
 function registerExceptionHandler(dumpedModule, expectedOepRanges, moduleIsDll) {
     // Register an exception handler that'll detect the OEP
     Process.setExceptionHandler(exp => {
@@ -199,10 +306,24 @@ function registerExceptionHandler(dumpedModule, expectedOepRanges, moduleIsDll) 
                 return true;
             }
 
-            // Unprotect the whole section: the `NtProtectVirtualMemory` hook
-            // re-protects the entire range, so page-at-a-time never progresses
-            if (exp.memory.operation != "execute" && !execFaultAsRead) {
-                if (unprotectFaultRange(dumpedModule, expectedOepRanges, exp.memory.address)) {
+            // Data accesses are let through.
+            if (exp.memory.operation != "execute") {
+                // x64 WinLicense consumes an execute fault on a no-access
+                // section before this handler runs. Leave that section
+                // executable. The first fault whose PC is inside it is a
+                // callee of the real entry.
+                if (Process.arch === "x64" && !moduleIsDll && !oepReached &&
+                    addressInOepRanges(dumpedModule, oepCandidate, expectedOepRanges)) {
+                    const oep = resolveX64Oep(
+                        dumpedModule, oepCandidate, exp.context.sp, expectedOepRanges);
+                    info(`OEP found (thread #${threadId}): ${oep}`);
+                    notifyOepFound(dumpedModule, oep);
+                    return true;
+                }
+                // Unprotect the whole section: the `NtProtectVirtualMemory` hook
+                // re-protects the entire range, so page-at-a-time never progresses
+                if (!execFaultAsRead &&
+                    unprotectFaultRange(dumpedModule, expectedOepRanges, exp.memory.address)) {
                     return true;
                 }
             }
@@ -348,7 +469,16 @@ rpc.exports = {
 
         let exceptionHandlerRegistered = false;
         let reprotectingOep = false;
-        const ntProtectVirtualMemory = Module.findExportByName('ntdll', 'NtProtectVirtualMemory');
+        // x64 EXEs stay executable. Clearing execute makes WinLicense report
+        // the fault itself and never reach this handler. 32-bit targets keep
+        // the no-access trap below.
+        const keepOepExecutable = !targetIsDll && Process.arch === "x64" &&
+            dumpedModule != null && !usePostProtectRearm;
+        if (keepOepExecutable) {
+            registerExceptionHandler(dumpedModule, expectedOepRanges, targetIsDll);
+            exceptionHandlerRegistered = true;
+        }
+        const ntProtectVirtualMemory = findExport('ntdll', 'NtProtectVirtualMemory');
         if (ntProtectVirtualMemory != null) {
             const ntProtectVirtualMemoryListener = Interceptor.attach(ntProtectVirtualMemory, {
                 onEnter: function (args) {
@@ -363,7 +493,8 @@ rpc.exports = {
                             // dump target. The syscall immediately restores
                             // the requested protection, which avoids changing
                             // its unpacking timeline.
-                            if (address.equals(dumpedModule.base)) {
+                            if (address.equals(dumpedModule.base) &&
+                                    !keepOepExecutable) {
                                 makeOepRangesInaccessible(
                                     dumpedModule, expectedOepRanges);
                                 if (!exceptionHandlerRegistered) {
@@ -414,7 +545,7 @@ rpc.exports = {
         // to get called after new PE images are loaded and before their entry
         // point is called. Needed to unpack DLLs.
         let initializeFusionHooked = false;
-        const activateActivationContext = Module.findExportByName('ntdll', 'RtlActivateActivationContextUnsafeFast');
+        const activateActivationContext = findExport('ntdll', 'RtlActivateActivationContextUnsafeFast');
         const activateActivationContextListener = Interceptor.attach(activateActivationContext, {
             onLeave: function (_args) {
                 if (dumpedModule == null) {
@@ -438,7 +569,7 @@ rpc.exports = {
                 // Hook `clr.InitializeFusion` if present.
                 // This is used to detect a good point during the CLR's
                 // initialization, to dump .NET EXE assemblies
-                const initializeFusion = Module.findExportByName('clr', 'InitializeFusion');
+                const initializeFusion = findExport('clr', 'InitializeFusion');
                 if (initializeFusion != null && !initializeFusionHooked) {
                     const initializeFusionListener = Interceptor.attach(initializeFusion, {
                         onEnter: function (_args) {
@@ -820,21 +951,21 @@ rpc.exports = {
         state.stats.argumentProfile = probeProfile;
         const nativeOptions = { abi: 'stdcall', exceptions: 'steal' };
         const createThread = new NativeFunction(
-            Module.findExportByName('kernel32.dll', 'CreateThread'),
+            findExport('kernel32.dll', 'CreateThread'),
             'pointer',
             ['pointer', 'uint32', 'pointer', 'pointer', 'uint32', 'pointer'],
             nativeOptions);
         const resumeThread = new NativeFunction(
-            Module.findExportByName('kernel32.dll', 'ResumeThread'),
+            findExport('kernel32.dll', 'ResumeThread'),
             'uint32', ['pointer'], nativeOptions);
         const waitForSingleObject = new NativeFunction(
-            Module.findExportByName('kernel32.dll', 'WaitForSingleObject'),
+            findExport('kernel32.dll', 'WaitForSingleObject'),
             'uint32', ['pointer', 'uint32'], nativeOptions);
         const terminateThread = new NativeFunction(
-            Module.findExportByName('kernel32.dll', 'TerminateThread'),
+            findExport('kernel32.dll', 'TerminateThread'),
             'bool', ['pointer', 'uint32'], nativeOptions);
         const closeHandle = new NativeFunction(
-            Module.findExportByName('kernel32.dll', 'CloseHandle'),
+            findExport('kernel32.dll', 'CloseHandle'),
             'bool', ['pointer'], nativeOptions);
 
         const probedWrappers = new Set();
@@ -1060,7 +1191,7 @@ rpc.exports = {
         const candidates = [];
         const seen = new Set();
         ['r--', 'r-x', 'rw-', 'rwx'].forEach(protection => {
-            Process.enumerateRangesSync(protection).forEach(range => {
+            enumerateRanges(protection).forEach(range => {
                 const baseString = range.base.toString();
                 if (seen.has(baseString) || range.size < 0x40) {
                     return;
@@ -1093,7 +1224,7 @@ rpc.exports = {
         return candidates;
     },
     enumerateModuleRanges: function (moduleName) {
-        let ranges = Process.enumerateRangesSync("r--");
+        let ranges = enumerateReadableRanges();
         return ranges.filter(range => {
             const module = Process.findModuleByAddress(range.base);
             return module != null && module.name.toUpperCase() == moduleName.toUpperCase();
@@ -1127,14 +1258,14 @@ rpc.exports = {
         return Memory.protect(ptr(address), size, protection);
     },
     readProcessMemory: function (address, size) {
-        return Memory.readByteArray(ptr(address), size);
+        return readByteArray(ptr(address), size);
     },
     writeProcessMemory: function (address, bytes) {
-        return Memory.writeByteArray(ptr(address), bytes);
+        return writeByteArray(ptr(address), bytes);
     },
     writeMultipleProcessMemory: function (patches) {
         patches.forEach(([address, bytes]) => {
-            Memory.writeByteArray(ptr(address), bytes);
+            writeByteArray(ptr(address), bytes);
         });
     }
 };
