@@ -293,7 +293,6 @@ def run_unlicense(
                 _fail(5, "Dump failed")
         # Fix imports and dump the executable
         elif target_version == 2:
-            assert text_section_ranges is not None
             probe_ranges = text_section_ranges
 
             def create_probe_process(
@@ -439,28 +438,6 @@ def _force_run_as_invoker() -> None:
     os.environ["__COMPAT_LAYER"] = "RUNASINVOKER"
 
 
-def _wait_for_event_with_progress(
-        event: threading.Event,
-        timeout_seconds: float,
-        description: str,
-        progress_interval: float = 5.0,
-        exit_event: Optional[threading.Event] = None) -> bool:
-    deadline = time.monotonic() + max(0.0, timeout_seconds)
-    started = time.monotonic()
-    while True:
-        if exit_event is not None and exit_event.is_set():
-            LOG.error("Process exited while waiting for %s", description)
-            return False
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return event.is_set()
-        if event.wait(min(max(0.1, progress_interval), remaining)):
-            return True
-        elapsed = time.monotonic() - started
-        LOG.info("Waiting for %s: %.0f/%.0f seconds", description, elapsed,
-                 timeout_seconds)
-
-
 def _wait_for_oep_or_clr(controller: ProcessController,
                          oep_reached: threading.Event,
                          timeout_seconds: float,
@@ -484,8 +461,9 @@ def _wait_for_oep_or_clr(controller: ProcessController,
         if oep_reached.wait(min(poll_interval, remaining)):
             return "oep"
         try:
-            modules = controller.enumerate_modules()
-            if "clr.dll" in [str(name).lower() for name in modules]:
+            if any(
+                    str(name).lower() == "clr.dll"
+                    for name in controller.enumerate_modules()):
                 return "clr"
         except Exception as error:  # module enumeration is best effort
             LOG.debug("Module enumeration failed: %s", error)
@@ -615,8 +593,7 @@ def _create_probe_process(
             reached, verified_base = _wait_for_probe_ready(
                 controller, pe_path.name, oep_reached, startup_wait_seconds,
                 attempt, attempts, known_oep_rva, known_oep_bytes)
-            if verified_base is not None:
-                assert known_oep_rva is not None
+            if verified_base is not None and known_oep_rva is not None:
                 controller.adopt_ready_target(verified_base + known_oep_rva)
                 LOG.warning(
                     "Sacrificial target missed its OEP notification but its "
@@ -669,14 +646,14 @@ def _wait_for_probe_ready(
         if known_oep_rva is not None and known_oep_bytes:
             try:
                 module = controller.find_module_by_name(module_name)
-                if module is not None:
-                    raw_base = module.get("base")
-                    if isinstance(raw_base, str):
-                        image_base = int(raw_base, 16)
-                    elif isinstance(raw_base, int):
-                        image_base = raw_base
-                    else:
-                        raise ValueError("sacrificial module base unavailable")
+                raw_base = module.get("base") if module is not None else None
+                if isinstance(raw_base, str):
+                    image_base = int(raw_base, 16)
+                elif isinstance(raw_base, int):
+                    image_base = raw_base
+                else:
+                    image_base = None
+                if image_base is not None:
                     candidate = controller.read_process_memory(
                         image_base + known_oep_rva, len(known_oep_bytes))
                     if candidate == known_oep_bytes:
@@ -698,7 +675,7 @@ def _parse_int(value: str) -> int:
 
 
 def _emit_json(payload: Dict[str, Any]) -> None:
-    click.echo(json.dumps(payload, indent=2, default=str))
+    click.echo(json.dumps(payload, indent=2))
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})

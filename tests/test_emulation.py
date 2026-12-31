@@ -14,8 +14,7 @@ from unicorn import (  # type: ignore
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32  # type: ignore
 
 from unlicense.application import (_create_primary_process,
-                                   _create_probe_process,
-                                   _wait_for_event_with_progress)
+                                   _create_probe_process)
 from unlicense.dump_utils import (dump_pe, _materialize_iat_input,
                                   _overlay_pristine_data,
                                   _patch_stale_vm_pointer_guards, _resize_pe)
@@ -285,14 +284,6 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         address, size = _generate_new_iat_in_process(defaultdict(list),
                                                      0x401000, controller)
         self.assertEqual((0, 0), (address, size))
-
-    def test_oep_wait_uses_full_budget_and_reports_timeout(self) -> None:
-        reached = threading.Event()
-        self.assertFalse(
-            _wait_for_event_with_progress(reached, 0.01, "test target", 0.005))
-        reached.set()
-        self.assertTrue(
-            _wait_for_event_with_progress(reached, 0.01, "test target", 0.005))
 
     def test_sacrificial_startup_retries_with_isolated_callbacks(self) -> None:
         first = FakeProcessController({}, {})

@@ -23,24 +23,28 @@ _MACHINE_ARCHITECTURES = {
     "ARM": ("arm", 4),
     "ARM64": ("arm64", 8),
 }
+_MACHINE_CODES = {
+    0x014C: "I386",
+    0x8664: "AMD64",
+    0x01C0: "ARM",
+    0x01C4: "ARM",
+    0xAA64: "ARM64",
+}
 
 
 def _machine_name(binary: lief.PE.Binary) -> str:
-    return str(header_machine(binary)).split(".")[-1]
+    raw = header_machine(binary)
+    if isinstance(raw, int):
+        return _MACHINE_CODES.get(raw, str(raw))
+    return str(raw).split(".")[-1]
 
 
 def _pe_overlay_size(pe_file_path: str) -> Optional[int]:
-    try:
-        binary = lief.PE.parse(pe_file_path)
-        file_size = os.path.getsize(pe_file_path)
-    except Exception:  # noqa: BLE001 - best-effort metadata
-        return None
-    if binary is None:
-        return None
-    pe_size = dump_utils._get_pe_size(pe_file_path)  # pylint: disable=protected-access
+    pe_size = dump_utils._get_pe_size(  # pylint: disable=protected-access
+        pe_file_path)
     if pe_size is None:
         return None
-    return max(0, file_size - pe_size)
+    return max(0, os.path.getsize(pe_file_path) - pe_size)
 
 
 def get_target_info(pe_file_path: str) -> Dict[str, Any]:
@@ -61,7 +65,7 @@ def get_target_info(pe_file_path: str) -> Dict[str, Any]:
     info["size"] = os.path.getsize(path)
     try:
         binary = lief.PE.parse(path)
-    except Exception as error:  # noqa: BLE001 - malformed PE
+    except Exception as error:  # malformed PE raises in some LIEF versions
         binary = None
         info["error"] = f"failed to parse PE: {error}"
     if binary is None:

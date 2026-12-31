@@ -92,7 +92,7 @@ def build_server() -> Any:
                 "exit_code": error.exit_code,
                 "error": error.message,
             }
-        except Exception as error:  # noqa: BLE001 - report, do not crash MCP
+        except Exception as error:  # report every failure to the MCP client
             LOG.exception("unpack_executable failed")
             return {
                 "status": "error",
