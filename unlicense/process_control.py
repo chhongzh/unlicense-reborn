@@ -38,10 +38,23 @@ class ProcessController(abc.ABC):
         self.pointer_size = pointer_size
         self.page_size = page_size
         self._main_module_ranges: Optional[List[MemoryRange]] = None
+        self.last_wrapper_trace_stats: Optional[Dict[str, Any]] = None
+        self.last_observed_imports: List[Dict[str, Any]] = []
+        self.last_materialized_modules: List[Dict[str, Any]] = []
 
     @abc.abstractmethod
     def find_module_by_address(self, address: int) -> Optional[Dict[str, Any]]:
         raise NotImplementedError
+
+    def find_module_by_name(self,
+                            module_name: str) -> Optional[Dict[str, Any]]:
+        """Return module metadata when the backend supports it."""
+        del module_name
+        return None
+
+    def adopt_ready_target(self, oep: int) -> None:
+        """Mark a verified, already-running target ready for active probes."""
+        del oep
 
     @abc.abstractmethod
     def find_range_by_address(
@@ -58,6 +71,22 @@ class ProcessController(abc.ABC):
     @abc.abstractmethod
     def enumerate_modules(self) -> List[str]:
         raise NotImplementedError
+
+    def enumerate_pe_candidates(self) -> List[Dict[str, Any]]:
+        """Return PE-like memory mappings when the backend supports it."""
+        return []
+
+    def trace_wrapped_imports(
+            self,
+            wrappers: List[Dict[str, Any]],
+            timeout_ms: int,
+            active_probe: bool = False,
+            active_probe_timeout_ms: int = 5000,
+            active_probe_profile: str = "zero") -> Dict[int, int]:
+        """Resolve wrappers through native execution when supported."""
+        del (wrappers, timeout_ms, active_probe, active_probe_timeout_ms,
+             active_probe_profile)
+        return {}
 
     @abc.abstractmethod
     def enumerate_module_ranges(

@@ -19,7 +19,8 @@ MIN_VALID_ADDRESS = 0x10000
 def fix_and_dump_pe(process_controller: ProcessController, pe_file_path: str,
                     image_base: int, oep: int,
                     section_ranges: List[MemoryRange],
-                    text_section_range: MemoryRange) -> None:
+                    text_section_range: MemoryRange,
+                    output_file_path: Optional[str] = None) -> None:
     """
     Main dumping routine for Themida/WinLicense 3.x.
     """
@@ -44,7 +45,7 @@ def fix_and_dump_pe(process_controller: ProcessController, pe_file_path: str,
 
     LOG.info("Dumping PE with OEP=%s ...", hex(oep))
     dump_pe(process_controller, pe_file_path, image_base, oep, iat_addr,
-            iat_size, False)
+            iat_size, False, output_file_path=output_file_path)
 
 
 def _find_iat(process_controller: ProcessController, image_base: int,
@@ -139,8 +140,8 @@ def _find_iat_from_code_sections(
     md = Cs(CS_ARCH_X86, cs_mode)
     md.detail = True
 
-    _, wrapper_set = find_wrapped_imports(text_section_range, exports_dict, md,
-                                          process_controller)
+    _, wrapper_set, _ = find_wrapped_imports(text_section_range, exports_dict,
+                                             md, process_controller)
     if len(wrapper_set) == 0:
         return None
 

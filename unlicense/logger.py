@@ -1,5 +1,6 @@
 import ctypes
 import logging
+import os
 import sys
 
 import lief
@@ -20,15 +21,21 @@ def setup_logger(logger: logging.Logger, verbose: bool) -> None:
     stream_handler = logging.StreamHandler()
     stream_handler.setLevel(log_level)
 
-    stream_handler.setFormatter(CustomFormatter(_console_supports_color()))
+    stream_handler.setFormatter(
+        CustomFormatter(_supports_color(stream_handler.stream)))
 
     logger.addHandler(stream_handler)
 
 
-def _console_supports_color() -> bool:
-    if not sys.stdout.isatty():
+def _supports_color(stream: object) -> bool:
+    if not getattr(stream, "isatty", lambda: False)():
         return False
+    if os.name != "nt":
+        return True
+    return _console_supports_color()
 
+
+def _console_supports_color() -> bool:
     # Legacy conhost prints raw escape sequences unless VT100 is enabled
     try:
         kernel32 = ctypes.windll.kernel32

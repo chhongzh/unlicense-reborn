@@ -39,3 +39,6 @@ MANIFEST.in
 pip-wheel-metadata
 
 /tools/
+# Windows 7 compatibility build outputs.
+/build-win7-*/
+/dist-win7*/

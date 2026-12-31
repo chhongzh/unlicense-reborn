@@ -189,8 +189,8 @@ class TestCallSiteScanning(unittest.TestCase):
 
         text_range = make_text_range(bytes(code))
         controller = FakeProcessController([text_range], exports)
-        api_to_calls, _ = find_wrapped_imports(text_range, exports,
-                                               disassembler(), controller)
+        api_to_calls, _, _ = find_wrapped_imports(text_range, exports,
+                                                  disassembler(), controller)
 
         self.assertEqual(len(api_to_calls), entry_count)
         by_addr = {
@@ -216,8 +216,8 @@ class TestCallSiteScanning(unittest.TestCase):
 
         text_range = make_text_range(bytes(code))
         controller = FakeProcessController([text_range], exports)
-        api_to_calls, _ = find_wrapped_imports(text_range, exports,
-                                               disassembler(), controller)
+        api_to_calls, _, _ = find_wrapped_imports(text_range, exports,
+                                                  disassembler(), controller)
 
         patchable = {
             call[0]: call[3]
@@ -239,8 +239,8 @@ class TestCallSiteScanning(unittest.TestCase):
         data_range = MemoryRange(DATA_BASE, 0x1000, "rw-",
                                  pointers.ljust(0x1000, b"\x00"))
         controller = FakeProcessController([text_range, data_range], exports)
-        api_to_calls, _ = find_wrapped_imports(text_range, exports,
-                                               disassembler(), controller)
+        api_to_calls, _, _ = find_wrapped_imports(text_range, exports,
+                                                  disassembler(), controller)
 
         self.assertEqual(sorted(api_to_calls), targets)
         for calls in api_to_calls.values():
@@ -353,7 +353,10 @@ class TestFindIatFromCodeSections(unittest.TestCase):
 
 class TestExportHashes(unittest.TestCase):
 
-    def test_ambiguous_hashes_are_discarded(self) -> None:
+    def test_ambiguous_hashes_are_kept_as_candidates(self) -> None:
+        # Ambiguous hashes are retained as candidate lists so later resolvers
+        # (emulation or native tracing) can disambiguate them; only a unique
+        # candidate is resolved directly from a hash.
         shared = winlicense2.EMPTY_FUNCTION_HASH + 1
         unique = winlicense2.EMPTY_FUNCTION_HASH + 2
         exports = {0x1000: {"name": "a"}, 0x2000: {"name": "b"},
@@ -363,11 +366,13 @@ class TestExportHashes(unittest.TestCase):
 
         with mock.patch.object(
                 winlicense2, "compute_function_hash",
-                lambda md, addr, get_data, ctrl: hashes[addr]):
+                lambda md, addr, get_data, ctrl, diagnostic=None:
+                hashes[addr]):
             result = winlicense2._generate_export_hashes(
                 disassembler(), exports, controller)
 
-        self.assertEqual(result, {unique: 0x3000})
+        self.assertEqual(sorted(result[shared]), [0x1000, 0x2000])
+        self.assertEqual(result[unique], [0x3000])
 
 
 if __name__ == "__main__":
