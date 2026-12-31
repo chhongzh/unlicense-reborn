@@ -14,6 +14,7 @@ from typing import (List, Callable, Dict, Any, Optional, Tuple, TypeVar)
 import frida
 import frida.core
 
+from . import license_guard
 from .process_control import (ProcessController, Architecture, MemoryRange,
                               QueryProcessMemoryError, ReadProcessMemoryError,
                               WriteProcessMemoryError)
@@ -550,23 +551,40 @@ def spawn_and_instrument(pe_path: Path,
     try:
         main_module_name = pe_path.name
         session = frida.attach(pid)
-        frida_js = resources.open_text("unlicense.resources",
-                                       "frida.js").read()
-        script = session.create_script(frida_js)
-        on_message_callback = functools.partial(_frida_callback,
-                                                notify_oep_reached)
+        guard = license_guard.guard_enabled()
+        skip_oep_tracer = os.environ.get("UNLICENSE_GUARD_SKIP_OEP") == "1"
+        if guard and skip_oep_tracer:
+            # Diagnostic: the guard alone, with no frida.js in the script.
+            source = license_guard.guard_only_source()
+            on_message_callback = license_guard.message_handler(
+                functools.partial(_notify_oep_reached, notify_oep_reached))
+        elif guard:
+            # One script for both jobs. A Frida script has a single exception
+            # handler: frida.js's would silently disarm the guard's PAGE_GUARD
+            # mechanism, and the guard's would disable OEP detection. See
+            # license_guard.
+            source = license_guard.combined_source()
+            on_message_callback = license_guard.message_handler(
+                functools.partial(_notify_oep_reached, notify_oep_reached))
+        else:
+            source = resources.open_text("unlicense.resources",
+                                         "frida.js").read()
+            on_message_callback = functools.partial(_frida_callback,
+                                                    notify_oep_reached)
+        script = session.create_script(source)
         script.on('message', on_message_callback)
         script.load()
 
         frida_rpc = script.exports
         process_controller = FridaProcessController(pid, main_module_name,
                                                     session, script)
+
         def _on_detached(reason: str, _crash: Any) -> None:
             if reason == "process-terminated":
                 process_controller.process_exited.set()
 
         session.on("detached", _on_detached)
-        if target_is_dll:
+        if target_is_dll and not (guard and skip_oep_tracer):
             frida_rpc.add_dll_search_path(pe_directory)
 
         def setup_oep() -> None:
@@ -575,13 +593,23 @@ def spawn_and_instrument(pe_path: Path,
                                          for r in text_section_ranges],
                                         verbose, post_protect_oep_rearm)
 
-        _call_with_timeout(setup_oep, setup_timeout_ms, "setup OEP tracing")
+        if guard and skip_oep_tracer:
+            LOG.info("UNLICENSE_GUARD_SKIP_OEP=1: not arming the OEP tracer")
+        else:
+            _call_with_timeout(setup_oep, setup_timeout_ms,
+                               "setup OEP tracing")
+        # The OEP is only reachable once the licence is accepted; point the
+        # guard at the licence and start it while the process is still stopped.
+        armed = license_guard.arm(script, pe_path) if guard else False
         if suspended_thread == 0:
             frida.resume(pid)
         else:
             _resume_suspended(suspended_thread, suspended_process)
             suspended_thread = 0
             suspended_process = 0
+        if armed:
+            # Stalker only takes effect on a running thread.
+            license_guard.start_tracing(script)
         return process_controller
     except Exception:
         # A failed attach/script setup otherwise leaves a suspended orphan.
@@ -597,6 +625,13 @@ def spawn_and_instrument(pe_path: Path,
         except _TEARDOWN_ERRORS:
             pass
         raise
+
+
+def _notify_oep_reached(notify_oep_reached: OepReachedCallback,
+                        payload: Dict[str, Any]) -> None:
+    """Adapt the merged script's oep_reached message to the callback."""
+    notify_oep_reached(int(payload['BASE'], 16), int(payload['OEP'], 16),
+                       bool(payload['DOTNET']))
 
 
 def _frida_callback(notify_oep_reached: OepReachedCallback,
