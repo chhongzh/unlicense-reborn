@@ -1,40 +1,81 @@
-[tool.poetry]
+[project]
 name = "unlicense"
-version = "0.4.0"
+version = "0.5.0"
 description = "Unpack executables protected with Themida/WinLicense 2.x and 3.x"
-authors = ["Erwan Grelet"]
-maintainers = ["whiteo"]
-license = "GPL-3.0-or-later"
 readme = "README.md"
-repository = "https://github.com/whiteo/unlicense"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+authors = [
+    { name = "Erwan Grelet" },
+]
+maintainers = [
+    { name = "chhongzh", email = "chhongzh@users.noreply.github.com" },
+]
+keywords = ["themida", "winlicense", "unpacker", "frida", "reverse-engineering"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Security",
+]
+dependencies = [
+    "frida>=16.1,<17",
+    "unicorn>=1.0",
+    "lief>=0.13",
+    "capstone>=4.0",
+    "xxhash>=2.0",
+    # pyscylla publishes Windows wheels up to CPython 3.14 only. Detection,
+    # inspection and the MCP server work without it; dumping needs it.
+    "pyscylla>=0.11.2; python_version < '3.15'",
+    "click>=8.1",
+    "fastmcp>=2.0",
+]
 
-[tool.poetry.dependencies]
-# Python 3.8 is the last CPython release that runs on Windows 7.  Keeping it
-# in the supported range lets us produce a Win7-compatible build for legacy
-# targets that cannot reach their OEP on Windows 10/11.
-python = ">=3.8, <3.12"
-frida = "^16.1"
-unicorn = "^1.0"
-lief = "^0.13"
-fire = "^0.4"
-capstone = "^4.0"
-xxhash = "^2.0"
-pyscylla = "^0.11"
+[project.urls]
+Homepage = "https://github.com/chhongzh/unlicense-reborn"
+Repository = "https://github.com/chhongzh/unlicense-reborn"
+Upstream = "https://github.com/ergrelet/unlicense"
 
-[tool.poetry.dev-dependencies]
-mypy = "^0.910"
-pylint = "^2.11"
-yapf = "^0.32.0"
-toml = "^0.10.2"
-pyinstaller = "^5.13"
+[project.scripts]
+unlicense = "unlicense.application:main"
 
-[tool.poetry.scripts]
-unlicense = 'unlicense.application:main'
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "mypy>=1.8",
+    "pylint>=3.0",
+    "yapf>=0.40",
+    "pyinstaller>=6.0",
+]
 
 [build-system]
-requires = ["poetry-core>=1.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
 
-[tool.pylint.'MESSAGES CONTROL']
+[tool.hatch.build.targets.wheel]
+packages = ["unlicense"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.pylint.messages_control]
 max-line-length = 120
 disable = "C0114, C0115, C0116, I1101"
+
+[tool.mypy]
+strict = true
+
+[[tool.mypy.overrides]]
+# unicorn ships untyped runtime methods; the emulation layer wraps them.
+module = ["unlicense.emulation"]
+disable_error_code = ["no-untyped-call"]

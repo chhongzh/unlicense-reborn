@@ -16,6 +16,8 @@ def lief_pe_data_directories(
     num_of_data_dirs = len(binary.data_directories)
     for i in range(num_of_data_dirs):
         yield binary.data_directories[i]
+
+
 # LIEF 1.0 moved these enums off lief.PE. 0.13 still exposes them there.
 def section_mem_execute() -> Any:
     if hasattr(lief.PE, "SECTION_CHARACTERISTICS"):
@@ -55,17 +57,17 @@ def data_directory_resource_table() -> Any:
 
 def section_name_str(section: lief.PE.Section) -> str:
     # 1.0 returns bytes. 0.13 returns str.
-    name = section.fullname
+    name: Any = section.fullname
     if isinstance(name, (bytes, bytearray)):
         name = bytes(name).split(b"\x00", 1)[0].decode("ascii", "ignore")
-    return name
+    return str(name)
 
 
 def write_rebuilt_pe(binary: lief.PE.Binary, output_file_path: str) -> None:
     # 1.0 takes a config object. dos_stub and overlay default to true there,
     # but 0.13 only keeps them when the setters are called.
     if hasattr(lief.PE.Builder, "build_dos_stub"):
-        builder = lief.PE.Builder(binary)
+        builder: Any = lief.PE.Builder(binary)  # type: ignore[call-arg]
         builder.build_dos_stub(True)
         builder.build_overlay(True)
         builder.build()
@@ -78,3 +80,9 @@ def write_rebuilt_pe(binary: lief.PE.Binary, output_file_path: str) -> None:
     builder = lief.PE.Builder(binary, config)
     builder.build()
     builder.write(output_file_path)
+
+
+def header_machine(binary: lief.PE.Binary) -> Any:
+    if hasattr(binary.header, "machine_type"):
+        return binary.header.machine_type
+    return binary.header.machine

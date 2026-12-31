@@ -31,23 +31,22 @@ ExportHashCandidates = Dict[int, List[int]]
 # them.  Match the complete family, rather than a short individual thunk, so
 # internal application calls are not guessed from a generic prologue.
 _THEMIDA_LOAD_LIBRARY_SIMPLE = (
-    re.escape(bytes.fromhex("5589e583ec0452e8000000005a81ea")) +
-    b".{4}" + re.escape(bytes.fromhex("ffb2")) + b".{4}" +
+    re.escape(bytes.fromhex("5589e583ec0452e8000000005a81ea")) + b".{4}" +
+    re.escape(bytes.fromhex("ffb2")) + b".{4}" +
     re.escape(bytes.fromhex("e8")) + b".{4}" +
     re.escape(bytes.fromhex("52ff7508e8")) + b".{4}" +
     re.escape(bytes.fromhex("5a6a0050e8")) + b".{4}" +
     re.escape(bytes.fromhex("5ac9c20400")))
 _THEMIDA_LOAD_LIBRARY_EXTENDED = (
-    re.escape(bytes.fromhex("5589e583ec0452e8000000005a81ea")) +
-    b".{4}" + re.escape(bytes.fromhex("ffb2")) + b".{4}" +
+    re.escape(bytes.fromhex("5589e583ec0452e8000000005a81ea")) + b".{4}" +
+    re.escape(bytes.fromhex("ffb2")) + b".{4}" +
     re.escape(bytes.fromhex("e8")) + b".{4}" +
     re.escape(bytes.fromhex("52ff7510ff750cff7508e8")) + b".{4}" +
-    re.escape(bytes.fromhex(
-        "5a538b5d1083e36285db0f8509000000ff751050e8")) + b".{4}" +
-    re.escape(bytes.fromhex("5b5ac9c20c00")))
+    re.escape(bytes.fromhex("5a538b5d1083e36285db0f8509000000ff751050e8")) +
+    b".{4}" + re.escape(bytes.fromhex("5b5ac9c20c00")))
 _THEMIDA_LOAD_LIBRARY_FAMILY = re.compile(
-    _THEMIDA_LOAD_LIBRARY_SIMPLE * 2 +
-    _THEMIDA_LOAD_LIBRARY_EXTENDED * 2, re.DOTALL)
+    _THEMIDA_LOAD_LIBRARY_SIMPLE * 2 + _THEMIDA_LOAD_LIBRARY_EXTENDED * 2,
+    re.DOTALL)
 _THEMIDA_LOAD_LIBRARY_MEMBERS = (
     (0x00, "LoadLibraryA"),
     (0x35, "LoadLibraryW"),
@@ -58,8 +57,8 @@ _THEMIDA_LOAD_LIBRARY_FAMILY_SIZE = 0x102
 
 
 def _identify_themida_load_library_wrapper(
-        wrapper_address: int,
-        get_data: Callable[[int, int], bytes]) -> Optional[str]:
+        wrapper_address: int, get_data: Callable[[int, int],
+                                                 bytes]) -> Optional[str]:
     """Identify an x86 Themida LoadLibrary-family wrapper by full layout."""
     for member_offset, export_name in _THEMIDA_LOAD_LIBRARY_MEMBERS:
         family_address = wrapper_address - member_offset
@@ -83,24 +82,23 @@ def _identify_themida_load_library_wrapper(
 
 
 def _find_unhooked_export(
-        export_name: str,
-        wrapper_address: int,
-        exports_dict: Dict[int, Dict[str, Any]],
+        export_name: str, wrapper_address: int, exports_dict: Dict[int,
+                                                                   Dict[str,
+                                                                        Any]],
         process_controller: ProcessController) -> Optional[int]:
     """Find an export implementation that does not point back into Themida."""
     preferred_modules = {"kernel32.dll": 0, "kernelbase.dll": 1}
-    candidates = sorted(
-        ((preferred_modules.get(str(export.get("module", "")).lower(), 2),
-          address) for address, export in exports_dict.items()
-         if export.get("name") == export_name),
-        key=lambda candidate: (candidate[0], candidate[1]))
+    candidates = sorted(((preferred_modules.get(
+        str(export.get("module", "")).lower(), 2), address)
+                         for address, export in exports_dict.items()
+                         if export.get("name") == export_name),
+                        key=lambda candidate: (candidate[0], candidate[1]))
     for _, address in candidates:
         if address == wrapper_address:
             continue
         module = process_controller.find_module_by_address(address)
         module_name = module.get("name") if isinstance(module, dict) else None
-        if (isinstance(module_name, str)
-                and module_name.lower()
+        if (isinstance(module_name, str) and module_name.lower()
                 == process_controller.main_module_name.lower()):
             continue
         return address
@@ -115,8 +113,7 @@ def _find_unhooked_export(
         return None
     module = process_controller.find_module_by_address(resolved_address)
     module_name = module.get("name") if isinstance(module, dict) else None
-    if (isinstance(module_name, str)
-            and module_name.lower()
+    if (isinstance(module_name, str) and module_name.lower()
             == process_controller.main_module_name.lower()):
         return None
     return resolved_address
@@ -435,8 +432,8 @@ def _resolve_imports(
         wrapper_module_name = (wrapper_module.get("name") if isinstance(
             wrapper_module, dict) else None)
         if (isinstance(wrapper_module_name, str)
-                and wrapper_module_name.lower() !=
-                process_controller.main_module_name.lower()):
+                and wrapper_module_name.lower()
+                != process_controller.main_module_name.lower()):
             # Exact exports were already classified by find_wrapped_imports.
             # A non-export address inside a system/embedded DLL is executable
             # external code, not a Themida wrapper owned by the main image.
@@ -473,9 +470,10 @@ def _resolve_imports(
             known_export_name = _identify_themida_load_library_wrapper(
                 wrapper_addr, get_data)
             if known_export_name is not None:
-                resolved_addr = _find_unhooked_export(
-                    known_export_name, wrapper_addr, exports_dict,
-                    process_controller)
+                resolved_addr = _find_unhooked_export(known_export_name,
+                                                      wrapper_addr,
+                                                      exports_dict,
+                                                      process_controller)
                 if resolved_addr is not None:
                     LOG.debug("Recognized Themida loader wrapper: %s -> %s",
                               hex(wrapper_addr), known_export_name)
@@ -596,7 +594,8 @@ def _resolve_imports(
                 call_size = int(observation["callSize"])
                 instr_was_jmp = bool(observation["isJump"])
             except (KeyError, TypeError, ValueError) as error:
-                observation["rejection_reason"] = f"invalid trace record: {error}"
+                observation[
+                    "rejection_reason"] = f"invalid trace record: {error}"
                 continue
 
             if resolved_addr not in exports_dict:
@@ -637,7 +636,7 @@ def _resolve_imports(
 
             slot_size = call_size
             if call_bytes[:1] == b"\x90" and call_bytes[1:2] in (b"\xe8",
-                                                               b"\xe9"):
+                                                                 b"\xe9"):
                 slot_size += 1
             patchable = _call_site_is_patchable(call_bytes, 0, slot_size)
 
@@ -666,14 +665,19 @@ def _resolve_imports(
         key=lambda record: int(record["call_address"], 16))
     if native_trace_timeout > 0:
         runtime_records: List[Dict[str, Any]] = []
-        for (call_addr, call_size, instr_was_jmp, wrapper_addr,
-             _ptr_addr, _patchable) in sorted(runtime_wrapper_set or set()):
+        for (call_addr, call_size, instr_was_jmp, wrapper_addr, _ptr_addr,
+             _patchable) in sorted(runtime_wrapper_set or set()):
             runtime_records.append({
-                "call_address": hex(call_addr),
-                "call_size": call_size,
-                "is_jump": instr_was_jmp,
-                "wrapper_address": hex(wrapper_addr),
-                "call_site_bytes": diagnostic_bytes(call_addr, 16),
+                "call_address":
+                hex(call_addr),
+                "call_size":
+                call_size,
+                "is_jump":
+                instr_was_jmp,
+                "wrapper_address":
+                hex(wrapper_addr),
+                "call_site_bytes":
+                diagnostic_bytes(call_addr, 16),
             })
         trace_requests = _build_trace_requests(unresolved_records +
                                                runtime_records)
@@ -947,31 +951,46 @@ def _write_diagnostic_report(output_path: str, pe_file_path: str,
         })
 
     report = {
-        "format_version": 1,
-        "target_name": Path(pe_file_path).name,
-        "architecture": process_controller.architecture.name,
-        "image_base": hex(image_base),
-        "oep": hex(oep),
+        "format_version":
+        1,
+        "target_name":
+        Path(pe_file_path).name,
+        "architecture":
+        process_controller.architecture.name,
+        "image_base":
+        hex(image_base),
+        "oep":
+        hex(oep),
         "text_section": {
             "base": hex(text_section_range.base),
             "size": hex(text_section_range.size),
             "protection": text_section_range.protection,
         },
-        "loaded_modules": loaded_modules,
-        "pe_memory_candidates": pe_memory_candidates,
+        "loaded_modules":
+        loaded_modules,
+        "pe_memory_candidates":
+        pe_memory_candidates,
         "materialized_runtime_modules":
         process_controller.last_materialized_modules,
-        "collection_errors": collection_errors,
-        "direct_import_count": direct_import_count,
-        "native_observed_import_count": sum(
-            1 for observation in process_controller.last_observed_imports
+        "collection_errors":
+        collection_errors,
+        "direct_import_count":
+        direct_import_count,
+        "native_observed_import_count":
+        sum(1 for observation in process_controller.last_observed_imports
             if observation.get("accepted")),
-        "native_observed_imports": process_controller.last_observed_imports,
-        "native_trace_stats": process_controller.last_wrapper_trace_stats,
-        "potential_wrapper_count": len(wrapper_diagnostics),
-        "resolved_import_count": len(api_to_calls),
-        "resolved_imports": resolved_imports,
-        "wrappers": wrapper_diagnostics,
+        "native_observed_imports":
+        process_controller.last_observed_imports,
+        "native_trace_stats":
+        process_controller.last_wrapper_trace_stats,
+        "potential_wrapper_count":
+        len(wrapper_diagnostics),
+        "resolved_import_count":
+        len(api_to_calls),
+        "resolved_imports":
+        resolved_imports,
+        "wrappers":
+        wrapper_diagnostics,
     }
 
     destination = Path(output_path)
@@ -1026,10 +1045,10 @@ def _site_patchable_from_record(record: Dict[str, Any]) -> bool:
 
 
 def _fix_import_references_in_process(
-        api_to_calls: ImportToCallSiteDict, iat_addr: int,
+        api_to_calls: ImportToCallSiteDict,
+        iat_addr: int,
         process_controller: ProcessController,
-        api_to_stub: Optional[Dict[int, int]] = None
-) -> List[Tuple[int, int]]:
+        api_to_stub: Optional[Dict[int, int]] = None) -> List[Tuple[int, int]]:
     """
     Replace resolved wrapper call sites with call/jmp to the new IAT (that
     contains resolved imports). Call sites may live outside the original .text
@@ -1110,8 +1129,8 @@ def _collect_pointer_table_imports(
     for mem_range in process_controller.main_module_ranges:
         image_end = max(image_end, mem_range.base + mem_range.size)
         try:
-            raw = process_controller.read_process_memory(mem_range.base,
-                                                         mem_range.size)
+            raw = process_controller.read_process_memory(
+                mem_range.base, mem_range.size)
         except ReadProcessMemoryError:
             continue
         chunks.append((mem_range.base, raw))
@@ -1132,31 +1151,32 @@ def _collect_pointer_table_imports(
             if image_base <= value < image_end or value < 0x10000:
                 continue
             seen_values.add(value)
-            api_addr = known.get(value)
-            if api_addr is None:
-                api_addr = _resolve_stub_pointer(value, exports_dict,
-                                                 process_controller)
-            if api_addr is None or api_addr not in exports_dict:
+            resolved_api: Optional[int] = known.get(value)
+            if resolved_api is None:
+                resolved_api = _resolve_stub_pointer(value, exports_dict,
+                                                     process_controller)
+            if resolved_api is None or resolved_api not in exports_dict:
                 continue
-            known[value] = api_addr
+            known[value] = resolved_api
             resolved_slots.add(slot_addr)
-            if api_addr not in api_to_calls:
-                api_to_calls[api_addr] = []
+            if resolved_api not in api_to_calls:
+                api_to_calls[resolved_api] = []
                 added += 1
             grew = True
         if not grew:
             break
 
     # Remember newly discovered stub addresses for the later rewrite.
-    wrapper_to_api.update(
-        {value: api for value, api in known.items() if value != api})
+    wrapper_to_api.update({
+        value: api
+        for value, api in known.items() if value != api
+    })
     LOG.info("Pointer-table imports added: %d", added)
 
 
 def _slots_matching(chunks: List[Tuple[int, bytes]], ptr_size: int,
-                    ptr_fmt: str,
-                    values: set) -> List[Tuple[int, int]]:
-    found = []
+                    ptr_fmt: str, values: Set[int]) -> List[Tuple[int, int]]:
+    found: List[Tuple[int, int]] = []
     for base, raw in chunks:
         limit = len(raw) - ptr_size + 1
         for offset in range(0, limit, ptr_size):
@@ -1167,9 +1187,8 @@ def _slots_matching(chunks: List[Tuple[int, bytes]], ptr_size: int,
 
 
 def _slots_near(chunks: List[Tuple[int, bytes]], ptr_size: int, ptr_fmt: str,
-                sorted_slots: List[int],
-                window: int) -> List[Tuple[int, int]]:
-    found = []
+                sorted_slots: List[int], window: int) -> List[Tuple[int, int]]:
+    found: List[Tuple[int, int]] = []
     if not sorted_slots:
         return found
     for base, raw in chunks:
@@ -1178,8 +1197,8 @@ def _slots_near(chunks: List[Tuple[int, bytes]], ptr_size: int, ptr_fmt: str,
             slot_addr = base + offset
             index = bisect_right(sorted_slots, slot_addr)
             near = False
-            if index < len(sorted_slots) and sorted_slots[
-                    index] - slot_addr <= window:
+            if index < len(sorted_slots
+                           ) and sorted_slots[index] - slot_addr <= window:
                 near = True
             if index > 0 and slot_addr - sorted_slots[index - 1] <= window:
                 near = True
@@ -1200,14 +1219,13 @@ def _resolve_stub_pointer(
     except ReadProcessMemoryError:
         return None
 
-    api_addr = None
+    api_addr: Optional[int] = None
     if ptr_size == 4 and raw[:2] == b"\xff\x25":
         slot_addr = struct.unpack_from("<I", raw, 2)[0]
         try:
             api_addr = struct.unpack(
                 ptr_fmt,
-                process_controller.read_process_memory(slot_addr,
-                                                       ptr_size))[0]
+                process_controller.read_process_memory(slot_addr, ptr_size))[0]
         except ReadProcessMemoryError:
             api_addr = None
     elif ptr_size == 4 and raw[0] == 0xB8 and raw[5:7] == b"\xff\xe0":
@@ -1216,7 +1234,8 @@ def _resolve_stub_pointer(
     if api_addr in exports_dict:
         return api_addr
 
-    emulated = resolve_wrapped_api(stub_addr, process_controller)
+    emulated: Optional[int] = resolve_wrapped_api(stub_addr,
+                                                  process_controller)
     if emulated in exports_dict:
         return emulated
     return None
@@ -1292,8 +1311,8 @@ def _redirect_stored_import_pointers(
         if cave_addr <= mem_range.base < cave_addr + stub_bytes_len:
             continue
         try:
-            raw = process_controller.read_process_memory(mem_range.base,
-                                                         mem_range.size)
+            raw = process_controller.read_process_memory(
+                mem_range.base, mem_range.size)
         except ReadProcessMemoryError:
             continue
         limit = len(raw) - ptr_size + 1
@@ -1324,8 +1343,8 @@ def _claim_import_stub_cave(process_controller: ProcessController,
 
     for candidate in _import_stub_caves(image_base, oep, pe_file_path, size):
         try:
-            if process_controller.set_memory_protection(candidate, size,
-                                                        "rwx"):
+            if process_controller.set_memory_protection(
+                    candidate, size, "rwx"):
                 return candidate
         except Exception as ex:
             LOG.debug("Import stub cave %s rejected: %s", hex(candidate), ex)

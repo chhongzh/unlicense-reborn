@@ -100,10 +100,10 @@ class FakeProcessController(ProcessController):
     def enumerate_modules(self) -> List[str]:
         return ["fake.exe"]
 
-    def enumerate_module_ranges(self,
-                                module_name: str,
-                                include_data: bool = False
-                                ) -> List[MemoryRange]:
+    def enumerate_module_ranges(
+            self,
+            module_name: str,
+            include_data: bool = False) -> List[MemoryRange]:
         return list(self.ranges)
 
     def enumerate_exported_functions(self,
@@ -195,7 +195,8 @@ class TestCallSiteScanning(unittest.TestCase):
         self.assertEqual(len(api_to_calls), entry_count)
         by_addr = {
             call[0]: call
-            for calls in api_to_calls.values() for call in calls
+            for calls in api_to_calls.values()
+            for call in calls
         }
         self.assertEqual(sorted(by_addr),
                          [TEXT_BASE + i * 5 for i in range(entry_count)])
@@ -221,7 +222,8 @@ class TestCallSiteScanning(unittest.TestCase):
 
         patchable = {
             call[0]: call[3]
-            for calls in api_to_calls.values() for call in calls
+            for calls in api_to_calls.values()
+            for call in calls
         }
         self.assertEqual(sorted(patchable), [TEXT_BASE, TEXT_BASE + 6])
         self.assertFalse(patchable[TEXT_BASE])
@@ -360,15 +362,24 @@ class TestExportHashes(unittest.TestCase):
         # candidate is resolved directly from a hash.
         shared = winlicense2.EMPTY_FUNCTION_HASH + 1
         unique = winlicense2.EMPTY_FUNCTION_HASH + 2
-        exports = {0x1000: {"name": "a"}, 0x2000: {"name": "b"},
-                   0x3000: {"name": "c"}}
+        exports = {
+            0x1000: {
+                "name": "a"
+            },
+            0x2000: {
+                "name": "b"
+            },
+            0x3000: {
+                "name": "c"
+            }
+        }
         hashes = {0x1000: shared, 0x2000: shared, 0x3000: unique}
         controller = FakeProcessController([])
 
-        with mock.patch.object(
-                winlicense2, "compute_function_hash",
-                lambda md, addr, get_data, ctrl, diagnostic=None:
-                hashes[addr]):
+        with mock.patch.object(winlicense2,
+                               "compute_function_hash",
+                               lambda md, addr, get_data, ctrl, diagnostic=
+                               None: hashes[addr]):
             result = winlicense2._generate_export_hashes(
                 disassembler(), exports, controller)
 
@@ -380,12 +391,17 @@ class TestFindIatStartThreshold(unittest.TestCase):
 
     def test_small_decoy_table_is_rejected(self) -> None:
         pointer_size = 8
-        exports = {EXPORT_BASE + i * 0x10: {"name": f"api{i}"}
-                   for i in range(64)}
-        data = b"".join(struct.pack("<Q", EXPORT_BASE + i * 0x10)
-                        for i in range(8))
+        exports = {
+            EXPORT_BASE + i * 0x10: {
+                "name": f"api{i}"
+            }
+            for i in range(64)
+        }
+        data = b"".join(
+            struct.pack("<Q", EXPORT_BASE + i * 0x10) for i in range(8))
         data = data.ljust(0x1000, b"\x00")
-        controller = FakeProcessController([], exports,
+        controller = FakeProcessController([],
+                                           exports,
                                            pointer_size=pointer_size)
         self.assertIsNone(
             winlicense3._find_iat_start(data, exports, controller))
@@ -393,20 +409,25 @@ class TestFindIatStartThreshold(unittest.TestCase):
     def test_long_table_is_accepted(self) -> None:
         pointer_size = 8
         slot_count = winlicense3.MIN_IAT_SLOTS + 8
-        exports = {EXPORT_BASE + i * 0x10: {"name": f"api{i}"}
-                   for i in range(slot_count)}
-        data = b"".join(struct.pack("<Q", EXPORT_BASE + i * 0x10)
-                        for i in range(slot_count))
+        exports = {
+            EXPORT_BASE + i * 0x10: {
+                "name": f"api{i}"
+            }
+            for i in range(slot_count)
+        }
+        data = b"".join(
+            struct.pack("<Q", EXPORT_BASE + i * 0x10)
+            for i in range(slot_count))
         data = data.ljust(0x1000, b"\x00")
         export_range = MemoryRange(EXPORT_BASE, 0x10000, "r-x")
-        controller = FakeProcessController([export_range], exports,
+        controller = FakeProcessController([export_range],
+                                           exports,
                                            pointer_size=pointer_size)
         self.assertEqual(
             winlicense3._find_iat_start(data, exports, controller), 0)
 
 
-def _build_dumped_pe(path: str, stub_rva: int,
-                     cookie_seed: bytes) -> None:
+def _build_dumped_pe(path: str, stub_rva: int, cookie_seed: bytes) -> None:
     """Write a minimal PE whose .text carries an MSVC CRT entry stub."""
     pe_offset = 0x80
     optional_size = 0xF0
@@ -424,13 +445,13 @@ def _build_dumped_pe(path: str, stub_rva: int,
     stub_offset = rva_to_offset(stub_rva)
     e8_rel = e8_target_rva - (stub_rva + 9)
     e9_rel = e9_target_rva - (stub_rva + 18)
-    text[stub_offset:stub_offset + 18] = (
-        b"\x48\x83\xec\x28\xe8" + struct.pack("<i", e8_rel) +
-        b"\x48\x83\xc4\x28\xe9" + struct.pack("<i", e9_rel))
+    text[stub_offset:stub_offset +
+         18] = (b"\x48\x83\xec\x28\xe8" + struct.pack("<i", e8_rel) +
+                b"\x48\x83\xc4\x28\xe9" + struct.pack("<i", e9_rel))
 
     e8_offset = rva_to_offset(e8_target_rva)
-    text[e8_offset:e8_offset + 12] = bytes.fromhex(
-        "48895c241855488bec4883ec30")
+    text[e8_offset:e8_offset +
+         12] = bytes.fromhex("48895c241855488bec4883ec30")
     seed_insn = b"\x48\xbb" + cookie_seed + b"\x48\x3b\xc3"
     text[e8_offset + 0x10:e8_offset + 0x10 + len(seed_insn)] = seed_insn
 
@@ -464,9 +485,10 @@ class TestFixDumpedOep(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = os.path.join(tmp_dir, "dump.exe")
-            _build_dumped_pe(path, stub_rva=0x1010,
+            _build_dumped_pe(path,
+                             stub_rva=0x1010,
                              cookie_seed=b"\x11\x22\x33\x44\x55\x66"
-                                         b"\x77\x88")
+                             b"\x77\x88")
             winlicense3._fix_dumped_oep(path, None)
             pe_file = winlicense3._DumpedPeFile(path)
             try:
@@ -478,9 +500,10 @@ class TestFixDumpedOep(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = os.path.join(tmp_dir, "dump.exe")
-            _build_dumped_pe(path, stub_rva=0x1010,
+            _build_dumped_pe(path,
+                             stub_rva=0x1010,
                              cookie_seed=b"\x11\x22\x33\x44\x55\x66"
-                                         b"\x77\x88")
+                             b"\x77\x88")
             # Destroy the stub pattern itself so no hit is found.
             with open(path, "r+b") as pe_file:
                 pe_file.seek(0x400 + 0x10)

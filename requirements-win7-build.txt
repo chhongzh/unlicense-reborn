@@ -1,9 +1,9 @@
-# Runtime versions from poetry.lock.  These releases all publish CPython 3.8
+# Runtime versions for the legacy CPython 3.8 build. These releases all publish CPython 3.8
 # wheels for both win32 and win_amd64.
 frida==16.1.3
 unicorn==1.0.3
 lief==0.13.2
-fire==0.4.0
+click==8.1.7
 capstone==4.0.2
 xxhash==2.0.2
 pyscylla==0.11.1

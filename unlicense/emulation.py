@@ -6,11 +6,11 @@ from unicorn import (  # type: ignore
     Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_MODE_64, UC_PROT_READ,
     UC_PROT_WRITE, UC_PROT_ALL, UC_HOOK_MEM_UNMAPPED, UC_HOOK_BLOCK,
     UC_HOOK_INTR, UC_HOOK_CODE)
-from unicorn.x86_const import (  # type: ignore
-    UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_EIP, UC_X86_REG_RSP,
-    UC_X86_REG_RBP, UC_X86_REG_RIP, UC_X86_REG_MSR, UC_X86_REG_EAX,
-    UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
-    UC_X86_REG_R8, UC_X86_REG_R9)
+from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_EIP,
+                               UC_X86_REG_RSP, UC_X86_REG_RBP, UC_X86_REG_RIP,
+                               UC_X86_REG_MSR, UC_X86_REG_EAX, UC_X86_REG_RAX,
+                               UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+                               UC_X86_REG_R8, UC_X86_REG_R9)
 
 from .dump_utils import pointer_size_to_fmt
 from .process_control import ProcessController, Architecture, ReadProcessMemoryError
@@ -66,8 +66,7 @@ def resolve_wrapped_api(
         # `ret` to the magic address touches the following page too.
         aligned_addr = STACK_MAGIC_RET_ADDR - (STACK_MAGIC_RET_ADDR %
                                                process_controller.page_size)
-        uc.mem_map(aligned_addr, 2 * process_controller.page_size,
-                   UC_PROT_ALL)
+        uc.mem_map(aligned_addr, 2 * process_controller.page_size, UC_PROT_ALL)
 
         # Setup a stack
         stack_size = 3 * process_controller.page_size

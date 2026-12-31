@@ -13,8 +13,7 @@ LOG = logging.getLogger(__name__)
 _MAX_HEADER_SIZE = 1024 * 1024
 _MAX_IMAGE_SIZE = 256 * 1024 * 1024
 _MAX_READ_CHUNK = 4 * 1024 * 1024
-_SAFE_DLL_NAME = re.compile(r"^[A-Za-z0-9_. -]{1,128}\.dll$",
-                            re.IGNORECASE)
+_SAFE_DLL_NAME = re.compile(r"^[A-Za-z0-9_. -]{1,128}\.dll$", re.IGNORECASE)
 
 
 def _read_exact(read_memory: Callable[[int, int], bytes], address: int,
@@ -61,8 +60,7 @@ def _parse_mapped_headers(data: bytes) -> Optional[Dict[str, Any]]:
 
     image_size = struct.unpack_from("<I", data, optional_offset + 56)[0]
     header_size = struct.unpack_from("<I", data, optional_offset + 60)[0]
-    entry_point_rva = struct.unpack_from("<I", data,
-                                         optional_offset + 16)[0]
+    entry_point_rva = struct.unpack_from("<I", data, optional_offset + 16)[0]
     if (image_size < 0x1000 or image_size > _MAX_IMAGE_SIZE
             or header_size < section_offset + section_count * 40
             or header_size > _MAX_HEADER_SIZE):
@@ -141,8 +139,8 @@ def reconstruct_mapped_module(
             raise ValueError(
                 f"section {section['name']!r} exceeds mapped image size")
         raw_offset = int(section["raw_offset"])
-        section_data = _read_exact(read_memory,
-                                   image_base + virtual_address, raw_size)
+        section_data = _read_exact(read_memory, image_base + virtual_address,
+                                   raw_size)
         file_data[raw_offset:raw_offset + raw_size] = section_data
 
     # The captured bytes have already been relocated to image_base. Changing
@@ -232,14 +230,18 @@ def materialize_loaded_runtime_modules(
                     process_controller.read_process_memory, module_base)
                 destination.write_bytes(module_data)
                 result.update({
-                    "status": "reconstructed_from_memory",
-                    "base": hex(module_base),
-                    "size": len(module_data),
-                    "entry_point_rva": hex(
-                        int(metadata["entry_point_rva"])),
+                    "status":
+                    "reconstructed_from_memory",
+                    "base":
+                    hex(module_base),
+                    "size":
+                    len(module_data),
+                    "entry_point_rva":
+                    hex(int(metadata["entry_point_rva"])),
                 })
-                LOG.info("Reconstructed bundled runtime module '%s' from %s "
-                         "at '%s'", module_name, hex(module_base), destination)
+                LOG.info(
+                    "Reconstructed bundled runtime module '%s' from %s "
+                    "at '%s'", module_name, hex(module_base), destination)
         except Exception as error:
             result.update({"status": "failed", "error": str(error)})
             LOG.warning("Could not preserve runtime module '%s': %s",

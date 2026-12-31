@@ -130,9 +130,8 @@ def find_wrapped_imports(
                 or _is_wrapped_call(text_section_data, i)
                 or _is_wrapped_tail_call(text_section_data, i))
             if is_strong_wrapper_pattern:
-                runtime_wrapper_set.add(
-                    (instr_addr, call_size, instr_was_jmp, call_dest,
-                     ptr_addr, patchable))
+                runtime_wrapper_set.add((instr_addr, call_size, instr_was_jmp,
+                                         call_dest, ptr_addr, patchable))
                 i = next_offset
                 continue
 

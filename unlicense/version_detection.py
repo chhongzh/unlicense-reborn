@@ -22,8 +22,7 @@ def detect_winlicense_version(pe_file_path: str) -> Optional[int]:
            binary.get_section(".winlice") is not None or \
            binary.get_section(".loadcon") is not None:
             return 3
-    except (lief.not_found if hasattr(lief, "not_found")
-            else Exception):  # type: ignore
+    except (lief.not_found if hasattr(lief, "not_found") else Exception):
         # Not Themida 3.x
         pass
 

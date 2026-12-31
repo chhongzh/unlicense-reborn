@@ -17,6 +17,8 @@ def setup_logger(logger: logging.Logger, verbose: bool) -> None:
         log_level = logging.INFO
 
     logger.setLevel(log_level)
+    for existing_handler in list(logger.handlers):
+        logger.removeHandler(existing_handler)
 
     stream_handler = logging.StreamHandler()
     stream_handler.setLevel(log_level)

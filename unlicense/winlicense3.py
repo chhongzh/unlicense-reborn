@@ -64,7 +64,7 @@ def fix_and_dump_pe(process_controller: ProcessController,
 
     LOG.info("Resolving imports ...")
     unwrap_res = _unwrap_iat(iat_range, image_base, text_section_range,
-                              process_controller)
+                             process_controller)
     if unwrap_res is None:
         LOG.error("IAT unwrapping failed")
         return
@@ -77,12 +77,17 @@ def fix_and_dump_pe(process_controller: ProcessController,
     if pre_dump_freeze is not None:
         pre_dump_freeze()
     try:
-        dumped = dump_pe(process_controller, pe_file_path, image_base, oep,
-                         iat_addr, iat_size, False,
+        dumped = dump_pe(process_controller,
+                         pe_file_path,
+                         image_base,
+                         oep,
+                         iat_addr,
+                         iat_size,
+                         False,
                          output_file_path=output_file_path)
         if dumped and not skip_oep_fix:
-            output_path = (output_file_path
-                           or f"unpacked_{process_controller.main_module_name}")
+            output_path = (output_file_path or
+                           f"unpacked_{process_controller.main_module_name}")
             _fix_dumped_oep(output_path, oep_section_ranges)
     finally:
         if post_dump_resume is not None:
@@ -591,12 +596,13 @@ def _unwrap_iat(
                         "A resolved API wasn't an export, thunk=%s resolved=%s, "
                         "replaced with 'kernel32.ExitProcess'",
                         hex(wrapper_start),
-                        hex(resolved_api) if isinstance(resolved_api, int) else None)
+                        hex(resolved_api)
+                        if isinstance(resolved_api, int) else None)
                     # A pointer into the original code is past the IAT. Two
                     # missed resolutions in a row is the older end signal.
                     in_text = code_begin <= wrapper_start < code_end
-                    missed = (resolved_api is None and
-                              successive_failures >= IAT_MAX_SUCCESSIVE_FAILURES)
+                    missed = (resolved_api is None and successive_failures
+                              >= IAT_MAX_SUCCESSIVE_FAILURES)
                     if in_text or missed:
                         if in_text:
                             LOG.info("Found import table end")
@@ -641,6 +647,8 @@ def _unwrap_iat(
         return len(new_iat_data), resolved_import_count
 
     return None
+
+
 def _read_from_segments(segments: List[Tuple[int, bytes]], rva: int,
                         size: int) -> Optional[bytes]:
     for base, data in segments:

@@ -191,8 +191,7 @@ class FridaProcessController(ProcessController):
         self._oep_watcher = oep_watcher
         self._exported_functions_cache: Optional[Dict[int, Dict[str,
                                                                 Any]]] = None
-        self._export_by_name_cache: Optional[Dict[Tuple[str, str],
-                                                  int]] = None
+        self._export_by_name_cache: Optional[Dict[Tuple[str, str], int]] = None
         self._export_by_short_name_cache: Optional[Dict[str, int]] = None
         # One handle for every external memory operation (read/write/protect/
         # query), so that they keep working while the target is frozen.
@@ -394,12 +393,10 @@ class FridaProcessController(ProcessController):
                 "observed_conflicts=%d forwarded_aliases=%d "
                 "unpatchable_exports=%d "
                 "active_probes=%d active_returns=%d skipped_final_apis=%d "
-                "active_errors=%d",
-                len(stats.get("threadIds",
-                              [])), stats.get("compiledBlocks", 0),
-                stats.get("wrapperHits", 0), stats.get("exportHits", 0),
-                stats.get("returnHits", 0), len(observed_imports),
-                stats.get("observedImportConflicts", 0),
+                "active_errors=%d", len(stats.get("threadIds", [])),
+                stats.get("compiledBlocks", 0), stats.get("wrapperHits", 0),
+                stats.get("exportHits", 0), stats.get("returnHits", 0),
+                len(observed_imports), stats.get("observedImportConflicts", 0),
                 stats.get("forwardedExportAliases", 0),
                 stats.get("unpatchableExportReturns", 0),
                 stats.get("activeProbes", 0),
@@ -651,15 +648,15 @@ def _first_export_ordinal(pe_path: Path) -> Optional[int]:
             return None
 
         pe_file.seek(e_lfanew + 24 + size_of_optional)
-        sections = []
+        sections: List[Tuple[int, int, int, int]] = []
         for _ in range(number_of_sections):
             header = pe_file.read(40)
             if len(header) != 40:
                 return None
             virtual_size, virtual_addr, raw_size, raw_ptr = struct.unpack_from(
                 "<IIII", header, 8)
-            sections.append((virtual_addr, max(virtual_size, raw_size),
-                             raw_ptr, raw_size))
+            sections.append((virtual_addr, max(virtual_size,
+                                               raw_size), raw_ptr, raw_size))
 
         def rva_to_offset(rva: int) -> Optional[int]:
             for virtual_addr, span, raw_ptr, raw_size in sections:
@@ -674,8 +671,8 @@ def _first_export_ordinal(pe_path: Path) -> Optional[int]:
         if export_offset is None:
             return None
         pe_file.seek(export_offset + 16)
-        ordinal_base, number_of_functions = struct.unpack("<II",
-                                                          pe_file.read(8))
+        ordinal_base, number_of_functions = struct.unpack(
+            "<II", pe_file.read(8))
         pe_file.seek(export_offset + 28)
         functions_rva = struct.unpack("<I", pe_file.read(4))[0]
         functions_offset = rva_to_offset(functions_rva)
@@ -690,7 +687,7 @@ def _first_export_ordinal(pe_path: Path) -> Optional[int]:
             function_rva = struct.unpack("<I", function_raw)[0]
             if function_rva == 0:
                 continue
-            ordinal = ordinal_base + index
+            ordinal = int(ordinal_base) + index
             if ordinal == 0:
                 continue
             return ordinal
@@ -756,18 +753,34 @@ class _PROCESS_INFORMATION(ctypes.Structure):
     ]
 
 
-def _spawn_exe_suspended(pe_path: Path) -> Tuple[int, int, int]:
+def _spawn_exe_suspended(
+        pe_path: Path,
+        target_arguments: Optional[str] = None) -> Tuple[int, int, int]:
     # frida.spawn debugs the new process. WinLicense treats that debug port
     # as a debugger and blocks on "A debugger has been found".
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+        ctypes.POINTER(_STARTUPINFOW),
+        ctypes.POINTER(_PROCESS_INFORMATION)
+    ]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
     startup = _STARTUPINFOW()
     startup.cb = ctypes.sizeof(startup)
     created = _PROCESS_INFORMATION()
-    if not kernel32.CreateProcessW(
-            str(pe_path), None, None, None, False, _CREATE_SUSPENDED, None,
-            str(pe_path.parent), ctypes.byref(startup), ctypes.byref(created)):
+    application_name = str(pe_path)
+    command_line = f'"{application_name}"'
+    if target_arguments:
+        command_line += " " + target_arguments
+    command_line_buffer = ctypes.create_unicode_buffer(command_line)
+    if not kernel32.CreateProcessW(application_name, command_line_buffer, None,
+                                   None, False, _CREATE_SUSPENDED, None,
+                                   str(pe_path.parent), ctypes.byref(startup),
+                                   ctypes.byref(created)):
         raise OSError(ctypes.get_last_error(), "CreateProcessW failed")
-    return int(created.dwProcessId), int(created.hThread), int(created.hProcess)
+    return int(created.dwProcessId), int(created.hThread), int(
+        created.hProcess)
 
 
 def _kernel32() -> ctypes.WinDLL:
@@ -870,10 +883,11 @@ def _resolve_module_base(controller: ProcessController,
     return None
 
 
-def _guard_message_handler(guard_handler: Callable[[Dict[str, Any], Any],
-                                                   None],
-                           hook_state: Dict[str, Optional[HookOepTrigger]]
-                           ) -> Callable[[Dict[str, Any], Any], None]:
+def _guard_message_handler(
+    guard_handler: Callable[[Dict[str, Any], Any],
+                            None], hook_state: Dict[str,
+                                                    Optional[HookOepTrigger]]
+) -> Callable[[Dict[str, Any], Any], None]:
 
     def handler(message: Dict[str, Any], data: Any) -> None:
         payload = message.get("payload") if isinstance(message, dict) else None
@@ -888,15 +902,16 @@ def _guard_message_handler(guard_handler: Callable[[Dict[str, Any], Any],
     return handler
 
 
-def spawn_and_instrument(pe_path: Path,
-                         text_section_ranges: List[MemoryRange],
-                         notify_oep_reached: OepReachedCallback,
-                         verbose: bool = False,
-                         setup_timeout_ms: int = 15000,
-                         post_protect_oep_rearm: bool = False,
-                         oep_strategy: str = "guard",
-                         park_oep_thread: bool = False
-                         ) -> ProcessController:
+def spawn_and_instrument(
+        pe_path: Path,
+        text_section_ranges: List[MemoryRange],
+        notify_oep_reached: OepReachedCallback,
+        verbose: bool = False,
+        setup_timeout_ms: int = 15000,
+        post_protect_oep_rearm: bool = False,
+        oep_strategy: str = "guard",
+        park_oep_thread: bool = False,
+        target_arguments: Optional[str] = None) -> ProcessController:
     pid: int
     pe_directory = str(pe_path.resolve().parent)
     target_is_dll = pe_path.suffix == ".dll"
@@ -912,10 +927,13 @@ def spawn_and_instrument(pe_path: Path,
         entry = _rundll32_entry(pe_path)
         # A path Frida would quote is passed on its own so the entry stays
         # outside the quotes.
+        argv: List[Any]
         if _command_line_quotes(dll_path):
             argv = [rundll32_path, dll_path, entry]
         else:
             argv = [rundll32_path, dll_path + "," + entry]
+        if target_arguments:
+            argv += target_arguments.split()
         pid = frida.spawn(rundll32_path, argv=argv, cwd=pe_directory)
     else:
         # frida.spawn debugs the new process. WinLicense treats that debug
@@ -923,7 +941,7 @@ def spawn_and_instrument(pe_path: Path,
         # the executable is created suspended and resumed once the agent is
         # loaded.
         pid, suspended_thread, suspended_process = _spawn_exe_suspended(
-            pe_path)
+            pe_path, target_arguments)
 
     session: Optional[frida.core.Session] = None
     try:
@@ -937,8 +955,8 @@ def spawn_and_instrument(pe_path: Path,
             source = license_guard.guard_only_source()
             on_message_callback = _guard_message_handler(
                 license_guard.message_handler(
-                    functools.partial(_notify_oep_reached, notify_oep_reached)),
-                hook_state)
+                    functools.partial(_notify_oep_reached,
+                                      notify_oep_reached)), hook_state)
         elif guard:
             # One script for both jobs. A Frida script has a single exception
             # handler: frida.js's would silently disarm the guard's PAGE_GUARD
@@ -947,8 +965,8 @@ def spawn_and_instrument(pe_path: Path,
             source = license_guard.combined_source()
             on_message_callback = _guard_message_handler(
                 license_guard.message_handler(
-                    functools.partial(_notify_oep_reached, notify_oep_reached)),
-                hook_state)
+                    functools.partial(_notify_oep_reached,
+                                      notify_oep_reached)), hook_state)
         else:
             source = resources.open_text("unlicense.resources",
                                          "frida.js").read()
@@ -990,8 +1008,7 @@ def spawn_and_instrument(pe_path: Path,
                                "setup OEP tracing")
 
         if oep_strategy in ("hook", "poll"):
-            image_base = _resolve_module_base(process_controller,
-                                              pe_path.name)
+            image_base = _resolve_module_base(process_controller, pe_path.name)
             if image_base is None:
                 raise RuntimeError(
                     "Failed to find base address of module '%s'" %

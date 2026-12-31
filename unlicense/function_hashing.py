@@ -1,20 +1,23 @@
 import logging
 from typing import Any, Callable, Dict, Optional
 
-import xxhash  # type: ignore
+import xxhash
 from capstone import (Cs, CsInsn)  # type: ignore
 from capstone.x86 import X86_OP_MEM, X86_OP_IMM  # type: ignore
-from unicorn.x86_const import UC_X86_REG_FS, UC_X86_REG_GS, UC_X86_REG_ESP  # type: ignore
+from unicorn.x86_const import UC_X86_REG_FS, UC_X86_REG_GS, UC_X86_REG_ESP
 
 from .process_control import ProcessController
 
 LOG = logging.getLogger(__name__)
+
 
 def _update(x: Any, data: Any) -> None:
     # xxhash 4.x requires bytes; older releases accepted str directly
     if isinstance(data, str):
         data = data.encode("utf-8")
     x.update(data)
+
+
 EMPTY_FUNCTION_HASH = int(xxhash.xxh32().digest().hex(), 16)
 
 

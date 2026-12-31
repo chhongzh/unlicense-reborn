@@ -191,21 +191,21 @@ def _relative_branch(opcode: int, instruction_address: int,
 
 
 def _themida_load_library_family_fixture() -> bytes:
+
     def simple(seed: int) -> bytes:
         marker = struct.pack("<I", seed)
-        return (bytes.fromhex("5589e583ec0452e8000000005a81ea") +
-                marker + bytes.fromhex("ffb2") + marker + bytes([0xe8]) +
-                marker + bytes.fromhex("52ff7508e8") + marker +
+        return (bytes.fromhex("5589e583ec0452e8000000005a81ea") + marker +
+                bytes.fromhex("ffb2") + marker + bytes([0xe8]) + marker +
+                bytes.fromhex("52ff7508e8") + marker +
                 bytes.fromhex("5a6a0050e8") + marker +
                 bytes.fromhex("5ac9c20400"))
 
     def extended(seed: int) -> bytes:
         marker = struct.pack("<I", seed)
-        return (bytes.fromhex("5589e583ec0452e8000000005a81ea") +
-                marker + bytes.fromhex("ffb2") + marker + bytes([0xe8]) +
-                marker + bytes.fromhex("52ff7510ff750cff7508e8") + marker +
-                bytes.fromhex(
-                    "5a538b5d1083e36285db0f8509000000ff751050e8") +
+        return (bytes.fromhex("5589e583ec0452e8000000005a81ea") + marker +
+                bytes.fromhex("ffb2") + marker + bytes([0xe8]) + marker +
+                bytes.fromhex("52ff7510ff750cff7508e8") + marker +
+                bytes.fromhex("5a538b5d1083e36285db0f8509000000ff751050e8") +
                 marker + bytes.fromhex("5b5ac9c20c00"))
 
     return simple(1) + simple(2) + extended(3) + extended(4)
@@ -216,8 +216,7 @@ def _mapped_runtime_dll_fixture() -> bytes:
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 0x3c, 0x80)
     image[0x80:0x84] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", image, 0x84, 0x14c, 1, 0, 0, 0, 0xe0,
-                     0x210e)
+    struct.pack_into("<HHIIIHH", image, 0x84, 0x14c, 1, 0, 0, 0, 0xe0, 0x210e)
     optional = 0x98
     struct.pack_into("<H", image, optional, 0x10b)
     struct.pack_into("<I", image, optional + 16, 0x1000)
@@ -228,8 +227,8 @@ def _mapped_runtime_dll_fixture() -> bytes:
     struct.pack_into("<I", image, optional + 60, 0x200)
     section = optional + 0xe0
     image[section:section + 8] = b".text\0\0\0"
-    struct.pack_into("<IIII", image, section + 8, 0x1000, 0x1000,
-                     0x1000, 0x200)
+    struct.pack_into("<IIII", image, section + 8, 0x1000, 0x1000, 0x1000,
+                     0x200)
     image[0x1200:0x1210] = bytes(range(16))
     return bytes(image)
 
@@ -265,8 +264,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         script_path = (Path(__file__).parents[1] / "unlicense" / "resources" /
                        "frida.js")
         script = script_path.read_text(encoding="utf-8")
-        collection_body = script.split("collectWrapperTrace: function () {")[
-            1].split("getArchitecture: function", 1)[0]
+        collection_body = script.split(
+            "collectWrapperTrace: function () {")[1].split(
+                "getArchitecture: function", 1)[0]
         self.assertNotIn("Stalker.flush();", collection_body)
         self.assertNotIn("Stalker.garbageCollect();", collection_body)
         self.assertIn("Stalker.unfollow(threadId)", collection_body)
@@ -316,7 +316,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
                 setup_timeout_ms: int = 15000,
                 post_protect_oep_rearm: bool = False,
                 oep_strategy: str = "guard",
-                park_oep_thread: bool = False) -> FakeProcessController:
+                park_oep_thread: bool = False,
+                target_arguments: Optional[str] = None
+        ) -> FakeProcessController:
             nonlocal launches
             launches += 1
             rearm_modes.append(post_protect_oep_rearm)
@@ -350,7 +352,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
                 setup_timeout_ms: int = 15000,
                 post_protect_oep_rearm: bool = False,
                 oep_strategy: str = "guard",
-                park_oep_thread: bool = False) -> FakeProcessController:
+                park_oep_thread: bool = False,
+                target_arguments: Optional[str] = None
+        ) -> FakeProcessController:
             nonlocal launches
             self.assertFalse(post_protect_oep_rearm)
             launches += 1
@@ -408,14 +412,16 @@ class HeapWrapperEmulationTests(unittest.TestCase):
             previous_directory = os.getcwd()
             os.chdir(directory)
             try:
-                with patch("unlicense.dump_utils.pyscylla.dump_pe",
-                           side_effect=dump_to_file), patch(
-                                   "unlicense.dump_utils.pyscylla.rebuild_pe",
-                                   side_effect=lambda *_args: events.append(
-                                       "rebuild")), patch(
-                                           "unlicense.dump_utils._fix_pe"), \
-                        patch("unlicense.dump_utils._validate_dump",
-                              return_value={"valid": True, "issues": []}):
+                with patch("unlicense.dump_utils.pyscylla") as scylla, patch(
+                        "unlicense.dump_utils._fix_pe"), patch(
+                            "unlicense.dump_utils._validate_dump",
+                            return_value={
+                                "valid": True,
+                                "issues": []
+                            }):
+                    scylla.dump_pe.side_effect = dump_to_file
+                    scylla.rebuild_pe.side_effect = lambda *_args: events.append(
+                        "rebuild")
                     result = dump_pe(controller, "fixture.exe", 0x400000,
                                      0xd54c3f, 0, 0, True)
             finally:
@@ -436,14 +442,21 @@ class HeapWrapperEmulationTests(unittest.TestCase):
                              _original: str) -> None:
                 Path(path).write_bytes(b"memory image")
 
-            with patch("unlicense.dump_utils.pyscylla.dump_pe",
-                       side_effect=dump_to_file), patch(
-                           "unlicense.dump_utils.pyscylla.rebuild_pe"), patch(
-                               "unlicense.dump_utils._fix_pe") as fix_pe, patch(
-                                   "unlicense.dump_utils._validate_dump",
-                                   return_value={"valid": True, "issues": []}):
-                result = dump_pe(controller, "protected/Titanium.exe",
-                                 0x400000, 0xd54c3f, 0, 0, True,
+            with patch("unlicense.dump_utils.pyscylla") as scylla, patch(
+                    "unlicense.dump_utils._fix_pe") as fix_pe, patch(
+                        "unlicense.dump_utils._validate_dump",
+                        return_value={
+                            "valid": True,
+                            "issues": []
+                        }):
+                scylla.dump_pe.side_effect = dump_to_file
+                result = dump_pe(controller,
+                                 "protected/Titanium.exe",
+                                 0x400000,
+                                 0xd54c3f,
+                                 0,
+                                 0,
+                                 True,
                                  output_file_path=str(output))
 
             self.assertTrue(result)
@@ -506,8 +519,7 @@ class HeapWrapperEmulationTests(unittest.TestCase):
             self.assertEqual(bytes(range(16)), output[0x400:0x410])
             self.assertEqual(load_base,
                              struct.unpack_from("<I", output, 0xb4)[0])
-            self.assertEqual("reconstructed_from_memory",
-                             results[0]["status"])
+            self.assertEqual("reconstructed_from_memory", results[0]["status"])
 
     def test_zero_iat_preserves_unmodified_memory_dump(self) -> None:
         controller = FakeProcessController({}, {})
@@ -515,26 +527,26 @@ class HeapWrapperEmulationTests(unittest.TestCase):
             dumped = Path(directory) / "memory.dump"
             output = Path(directory) / "iat.input"
             dumped.write_bytes(b"PE-DUMP-WITH-ORIGINAL-DIRECTORIES")
-            with patch("unlicense.dump_utils.pyscylla.fix_iat") as fix_iat:
-                was_fixed = _materialize_iat_input(
-                    controller, 0x400000, 0, 0, True, str(dumped),
-                    str(output))
+            with patch("unlicense.dump_utils.pyscylla") as scylla:
+                was_fixed = _materialize_iat_input(controller, 0x400000, 0, 0,
+                                                   True, str(dumped),
+                                                   str(output))
 
             self.assertFalse(was_fixed)
             self.assertEqual(dumped.read_bytes(), output.read_bytes())
-            fix_iat.assert_not_called()
+            scylla.fix_iat.assert_not_called()
 
     def test_nonempty_iat_uses_scylla_reconstruction(self) -> None:
         controller = FakeProcessController({}, {})
-        with patch("unlicense.dump_utils.pyscylla.fix_iat") as fix_iat:
-            was_fixed = _materialize_iat_input(
-                controller, 0x400000, 0x6400000, 0x80, True, "dumped.exe",
-                "fixed.exe")
+        with patch("unlicense.dump_utils.pyscylla") as scylla:
+            was_fixed = _materialize_iat_input(controller, 0x400000, 0x6400000,
+                                               0x80, True, "dumped.exe",
+                                               "fixed.exe")
 
         self.assertTrue(was_fixed)
-        fix_iat.assert_called_once_with(controller.pid, 0x400000, 0x6400000,
-                                        0x80, True, "dumped.exe",
-                                        "fixed.exe")
+        scylla.fix_iat.assert_called_once_with(controller.pid, 0x400000,
+                                               0x6400000, 0x80, True,
+                                               "dumped.exe", "fixed.exe")
 
     def test_pristine_oep_overlay_preserves_rebuilt_import_patch(self) -> None:
         image_base = 0x400000
@@ -543,18 +555,19 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         file_data[0x220:0x226] = rebuilt_patch
         pristine = MemoryRange(0x401000, 0x100, "r-x", b"P" * 0x100)
 
-        result = _overlay_pristine_data(
-            file_data, image_base, [(0x1000, 0x100, 0x200, 0x100)],
-            [pristine], [(0x401020, 6)])
+        result = _overlay_pristine_data(file_data, image_base,
+                                        [(0x1000, 0x100, 0x200, 0x100)],
+                                        [pristine], [(0x401020, 6)])
 
         self.assertEqual(b"P" * 0x20, file_data[0x200:0x220])
         self.assertEqual(rebuilt_patch, file_data[0x220:0x226])
         self.assertEqual(b"P" * (0x100 - 0x26), file_data[0x226:0x300])
-        self.assertEqual({
-            "restored_ranges": 1,
-            "restored_bytes": 0x100,
-            "preserved_rebuilt_regions": 1,
-        }, result)
+        self.assertEqual(
+            {
+                "restored_ranges": 1,
+                "restored_bytes": 0x100,
+                "preserved_rebuilt_regions": 1,
+            }, result)
 
     def test_exact_themida_private_state_guard_returns_success(self) -> None:
         guard = bytes.fromhex(
@@ -569,8 +582,7 @@ class HeapWrapperEmulationTests(unittest.TestCase):
 
         self.assertEqual([0xb41020], patched)
         self.assertEqual(bytes.fromhex("31c0c3"), file_data[0x220:0x223])
-        self.assertEqual(guard[3:],
-                         file_data[0x223:0x220 + len(guard)])
+        self.assertEqual(guard[3:], file_data[0x223:0x220 + len(guard)])
 
     def test_native_trace_result_resolves_exception_wrapper(self) -> None:
         call_site = 0x401000
@@ -589,10 +601,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         disassembler = Cs(CS_ARCH_X86, CS_MODE_32)
         disassembler.detail = True
 
-        diagnostics = _resolve_imports(imports,
-                                       {(call_site, 5, False, wrapper, None, True)},
-                                       None, exports, disassembler, controller,
-                                       250, False)
+        diagnostics = _resolve_imports(
+            imports, {(call_site, 5, False, wrapper, None, True)}, None,
+            exports, disassembler, controller, 250, False)
 
         self.assertEqual([(call_site, 5, False, True)], imports[target_api])
         self.assertEqual("native_trace", diagnostics[0]["resolution_method"])
@@ -608,7 +619,8 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         call_page[0:5] = _relative_branch(0xe8, call_site, internal_wrapper)
         call_page[5] = 0x90
         controller = FakeProcessController(
-            {call_site: bytes(call_page)}, {target_api: {
+            {call_site: bytes(call_page)},
+            {target_api: {
                 "name": "TargetApi",
                 "module": "kernel32.dll",
             }})
@@ -663,7 +675,8 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         call_page[0:5] = _relative_branch(0xe8, call_site, internal_wrapper)
         call_page[5] = 0x90
         controller = FakeProcessController(
-            {call_site: bytes(call_page)}, {target_api: {
+            {call_site: bytes(call_page)},
+            {target_api: {
                 "name": "TargetApi",
                 "module": "kernel32.dll",
             }})
@@ -672,16 +685,21 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         disassembler = Cs(CS_ARCH_X86, CS_MODE_32)
         disassembler.detail = True
 
-        _resolve_imports(
-            imports, set(), None, controller.exports, disassembler,
-            controller, native_trace_timeout=250,
-            runtime_wrapper_set={(call_site, 5, False, internal_wrapper,
-                                  None, True)})
+        _resolve_imports(imports,
+                         set(),
+                         None,
+                         controller.exports,
+                         disassembler,
+                         controller,
+                         native_trace_timeout=250,
+                         runtime_wrapper_set={(call_site, 5, False,
+                                               internal_wrapper, None, True)})
 
         self.assertEqual([(call_site, 5, False, True)], imports[target_api])
         self.assertEqual(1, controller.trace_call_count)
-        self.assertEqual(1, controller.last_wrapper_trace_stats[
-            "runtimeCandidateResolutions"])
+        self.assertEqual(
+            1,
+            controller.last_wrapper_trace_stats["runtimeCandidateResolutions"])
 
     def test_native_trace_accepts_plain_five_byte_call_for_stub_patch(
             self) -> None:
@@ -694,7 +712,8 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         call_page[0:5] = original
         call_page[5] = 0x55
         controller = FakeProcessController(
-            {call_site: bytes(call_page)}, {target_api: {
+            {call_site: bytes(call_page)},
+            {target_api: {
                 "name": "TargetApi",
                 "module": "kernel32.dll",
             }})
@@ -714,8 +733,7 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         _resolve_imports(imports, set(), None, controller.exports,
                          disassembler, controller, 250, False)
 
-        self.assertEqual({target_api: [(call_site, 5, False, False)]},
-                         imports)
+        self.assertEqual({target_api: [(call_site, 5, False, False)]}, imports)
         self.assertTrue(controller.last_observed_imports[0]["accepted"])
 
         # Without an import stub the five-byte site must stay untouched.
@@ -738,7 +756,8 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         call_page = bytearray(0x1000)
         call_page[0:6] = b"\xff\x95\x54\x1a\x74\x0b"
         controller = FakeProcessController(
-            {call_site: bytes(call_page)}, {target_api: {
+            {call_site: bytes(call_page)},
+            {target_api: {
                 "name": "Sleep",
                 "module": "kernel32.dll",
             }})
@@ -845,11 +864,10 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         disassembler = Cs(CS_ARCH_X86, CS_MODE_32)
         disassembler.detail = True
 
-        diagnostics = _resolve_imports(imports,
-                                       {(call_site, 5, False, wrapper, None, True)},
-                                       None, controller.exports, disassembler,
-                                       controller, 60000, True, 5000, 0x400000,
-                                       probe_factory)
+        diagnostics = _resolve_imports(
+            imports, {(call_site, 5, False, wrapper, None, True)}, None,
+            controller.exports, disassembler, controller, 60000, True, 5000,
+            0x400000, probe_factory)
 
         self.assertEqual([(call_site, 5, False, True)], imports[target_api])
         self.assertEqual("native_trace", diagnostics[0]["resolution_method"])
@@ -943,9 +961,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         disassembler.detail = True
         diagnostics = _resolve_imports(
             imports, {(first_call, 5, False, first_wrapper, None, True),
-                      (second_call, 5, False, second_wrapper, None, True)}, None,
-            main_controller.exports, disassembler, main_controller, 0, True,
-            5000, image_base, lambda: (failed_probe, probe_image_base))
+                      (second_call, 5, False, second_wrapper, None, True)},
+            None, main_controller.exports, disassembler, main_controller, 0,
+            True, 5000, image_base, lambda: (failed_probe, probe_image_base))
 
         self.assertEqual([], imports[main_api])
         self.assertEqual("unresolved", diagnostics[0]["resolution_method"])
@@ -1021,12 +1039,13 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         disassembler.detail = True
         _resolve_imports(
             imports, {(first_call, 5, False, first_wrapper, None, True),
-                      (second_call, 5, False, second_wrapper, None, True)}, None,
-            main_controller.exports, disassembler, main_controller, 0, True,
-            5000, image_base, create_probe)
+                      (second_call, 5, False, second_wrapper, None, True)},
+            None, main_controller.exports, disassembler, main_controller, 0,
+            True, 5000, image_base, create_probe)
 
         self.assertEqual([(first_call, 5, False, True)], imports[main_apis[0]])
-        self.assertEqual([(second_call, 5, False, True)], imports[main_apis[1]])
+        self.assertEqual([(second_call, 5, False, True)],
+                         imports[main_apis[1]])
         self.assertEqual(1, factory_calls)
         self.assertEqual(1, probe_controller.trace_call_count)
         self.assertEqual(1, probe_controller.terminate_count)
@@ -1053,9 +1072,9 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         imports: ImportToCallSiteDict = defaultdict(list)
         disassembler = Cs(CS_ARCH_X86, CS_MODE_32)
         disassembler.detail = True
-        diagnostics = _resolve_imports(imports,
-                                       {(call_site, 5, True, wrapper, None, True)},
-                                       None, {}, disassembler, controller)
+        diagnostics = _resolve_imports(
+            imports, {(call_site, 5, True, wrapper, None, True)}, None, {},
+            disassembler, controller)
 
         self.assertEqual({}, imports)
         self.assertEqual("internal_call", diagnostics[0]["resolution_method"])
@@ -1089,10 +1108,11 @@ class HeapWrapperEmulationTests(unittest.TestCase):
                 "module": "kernel32.dll",
             }
 
-        controller = FakeProcessController({
-            0x401000: bytes(call_page),
-            0x402000: bytes(wrapper_page),
-        }, exports)
+        controller = FakeProcessController(
+            {
+                0x401000: bytes(call_page),
+                0x402000: bytes(wrapper_page),
+            }, exports)
         for member_offset in member_offsets:
             controller.module_addresses[family_address + member_offset] = {
                 "name": "fixture.exe",
@@ -1105,18 +1125,19 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         disassembler = Cs(CS_ARCH_X86, CS_MODE_32)
         disassembler.detail = True
 
-        with patch.object(controller, "find_export_by_name",
+        with patch.object(controller,
+                          "find_export_by_name",
                           return_value=family_address):
-            diagnostics = _resolve_imports(imports, wrapper_set, None,
-                                           exports, disassembler, controller)
+            diagnostics = _resolve_imports(imports, wrapper_set, None, exports,
+                                           disassembler, controller)
 
         for index, (export_address, export_name) in enumerate(
                 zip(export_addresses, export_names)):
             self.assertEqual([(0x401000 + index * 0x10, 5, True, True)],
                              imports[export_address])
-            record = next(
-                item for item in diagnostics
-                if item["call_address"] == hex(0x401000 + index * 0x10))
+            record = next(item for item in diagnostics
+                          if item["call_address"] == hex(0x401000 +
+                                                         index * 0x10))
             self.assertEqual("themida_loadlibrary_family",
                              record["resolution_method"])
             self.assertEqual(export_name, record["structural_wrapper"])
@@ -1135,15 +1156,16 @@ class HeapWrapperEmulationTests(unittest.TestCase):
         self.assertIsNone(
             _identify_themida_load_library_wrapper(base, get_data))
 
-    def test_unhooked_export_rejects_name_lookup_back_into_wrapper(self) -> None:
+    def test_unhooked_export_rejects_name_lookup_back_into_wrapper(
+            self) -> None:
         controller = FakeProcessController({}, {})
         wrapper = 0x402000
 
-        with patch.object(controller, "find_export_by_name",
+        with patch.object(controller,
+                          "find_export_by_name",
                           return_value=wrapper):
             self.assertIsNone(
-                _find_unhooked_export("LoadLibraryA", wrapper, {},
-                                      controller))
+                _find_unhooked_export("LoadLibraryA", wrapper, {}, controller))
 
     def test_external_code_target_is_not_rewritten_on_hash_collision(
             self) -> None:
@@ -1374,7 +1396,8 @@ class HeapWrapperEmulationTests(unittest.TestCase):
             ["RtlFreeUnicodeString", "RtlDeleteBoundaryDescriptor"],
             [api["name"] for api in diagnostic["simulated_apis"]])
 
-    def test_set_current_directory_is_simulated_before_target_api(self) -> None:
+    def test_set_current_directory_is_simulated_before_target_api(
+            self) -> None:
         call_site = 0x401000
         wrapper = 0x402000
         set_current_directory = 0x77001000

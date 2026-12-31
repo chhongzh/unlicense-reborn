@@ -10,13 +10,41 @@ from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Tuple
 
 import lief
-import pyscylla  # type: ignore
+
+try:
+    import pyscylla  # type: ignore
+except ImportError as _pyscylla_error:  # pyscylla has no wheel for 3.15+
+    pyscylla = None
+    _PYSCYLLA_IMPORT_ERROR: Optional[BaseException] = _pyscylla_error
+else:
+    _PYSCYLLA_IMPORT_ERROR = None
+
+if pyscylla is not None:
+    ScyllaException = pyscylla.ScyllaException
+else:
+
+    class ScyllaException(Exception):  # type: ignore[no-redef]
+        pass
+
+
+def pyscylla_available() -> bool:
+    return pyscylla is not None
+
+
+def _require_pyscylla(feature: str) -> None:
+    if pyscylla is None:
+        raise RuntimeError(
+            f"{feature} requires the pyscylla package, which has no wheel "
+            f"for this Python version ({_PYSCYLLA_IMPORT_ERROR}). Run the "
+            "dump with Python 3.11-3.14.")
+
 
 from unlicense.lief_utils import (
     data_directory_iat,
     data_directory_import_table,
     data_directory_resource_table,
     dll_dynamic_base,
+    header_machine,
     header_relocs_stripped,
     lief_pe_data_directories,
     lief_pe_sections,
@@ -43,8 +71,7 @@ _VM_POINTER_GUARD_PATTERN = re.compile(
     b"\x8b\xb2.{4}\x85\xf6\x0f\x85\x07\x00\x00\x00"
     b"\x61\xb8\x00\x00\x00\x00\xc3\x8b\x06\x39\x82.{4}"
     b"\x0f\x85\x0b\x00\x00\x00\x61\xb8\x00\x00\x00\x00"
-    b"\xe9\x06\x00\x00\x00\x61\xb8\x01\x00\x00\x00\xc3",
-    re.DOTALL)
+    b"\xe9\x06\x00\x00\x00\x61\xb8\x01\x00\x00\x00\xc3", re.DOTALL)
 
 
 def _materialize_iat_input(process_controller: ProcessController,
@@ -55,6 +82,7 @@ def _materialize_iat_input(process_controller: ProcessController,
     if iat_size == 0:
         shutil.copyfile(dumped_path, output_path)
         return False
+    _require_pyscylla("IAT fixing")
     pyscylla.fix_iat(process_controller.pid, image_base, iat_addr, iat_size,
                      add_new_iat, dumped_path, output_path)
     return True
@@ -148,22 +176,22 @@ def _neutralize_stale_vm_pointer_guards(dumped_path: str) -> List[int]:
         (int(section.virtual_address), int(section.virtual_size),
          int(section.offset), int(section.size))
         for section in lief_pe_sections(binary)
-        if section.has_characteristic(
-            section_mem_execute())
+        if section.has_characteristic(section_mem_execute())
     ]
     del binary
 
     try:
         with open(dumped_path, "rb") as dumped_file:
             file_data = bytearray(dumped_file.read())
-        patched_rvas = _patch_stale_vm_pointer_guards(
-            file_data, executable_mappings)
+        patched_rvas = _patch_stale_vm_pointer_guards(file_data,
+                                                      executable_mappings)
         if patched_rvas:
             with open(dumped_path, "wb") as dumped_file:
                 dumped_file.write(file_data)
-            LOG.info("Neutralized %d stale Themida private-state guard(s) at "
-                     "RVA(s): %s", len(patched_rvas),
-                     ", ".join(hex(rva) for rva in patched_rvas))
+            LOG.info(
+                "Neutralized %d stale Themida private-state guard(s) at "
+                "RVA(s): %s", len(patched_rvas),
+                ", ".join(hex(rva) for rva in patched_rvas))
         return patched_rvas
     except OSError as error:
         LOG.warning("Failed to neutralize stale Themida state guards: %s",
@@ -320,24 +348,26 @@ def dump_pe(
         TMP_FILE_PATH1 = os.path.join(tmp_dir, "unlicense.dump")
         TMP_FILE_PATH2 = os.path.join(tmp_dir, "unlicense.iat")
         try:
+            _require_pyscylla("Dumping")
             pyscylla.dump_pe(process_controller.pid, image_base, oep,
                              TMP_FILE_PATH1, pe_file_path)
-        except pyscylla.ScyllaException as scylla_exception:
+        except (ScyllaException, RuntimeError) as scylla_exception:
             LOG.error("Failed to dump PE: %s", str(scylla_exception))
             return False
 
         LOG.info("Fixing dump ...")
         try:
-            _materialize_iat_input(
-                process_controller, image_base, effective_iat_addr,
-                effective_iat_size, effective_add_new_iat, TMP_FILE_PATH1,
-                TMP_FILE_PATH2)
-        except pyscylla.ScyllaException as scylla_exception:
+            _materialize_iat_input(process_controller, image_base,
+                                   effective_iat_addr, effective_iat_size,
+                                   effective_add_new_iat, TMP_FILE_PATH1,
+                                   TMP_FILE_PATH2)
+        except (ScyllaException, RuntimeError) as scylla_exception:
             # A native reconstruction failure should not destroy an otherwise
             # useful raw dump. Keep the original directories as a fallback
             # and make the strategy explicit in diagnostics.
-            LOG.warning("Failed to fix the discovered IAT: %s; preserving "
-                        "the unmodified memory dump", str(scylla_exception))
+            LOG.warning(
+                "Failed to fix the discovered IAT: %s; preserving "
+                "the unmodified memory dump", str(scylla_exception))
             shutil.copyfile(TMP_FILE_PATH1, TMP_FILE_PATH2)
             effective_iat_addr = 0
             effective_iat_size = 0
@@ -361,12 +391,14 @@ def dump_pe(
         except Exception as error:
             # The outer application cleanup retries this operation.  A target
             # teardown failure must not discard a successfully captured dump.
-            LOG.warning("Could not terminate the target before file "
-                        "reconstruction: %s", error)
+            LOG.warning(
+                "Could not terminate the target before file "
+                "reconstruction: %s", error)
 
         try:
+            _require_pyscylla("Rebuilding the PE")
             pyscylla.rebuild_pe(TMP_FILE_PATH2, False, True, False)
-        except pyscylla.ScyllaException as scylla_exception:
+        except (ScyllaException, RuntimeError) as scylla_exception:
             LOG.error("Failed to rebuild PE: %s", str(scylla_exception))
             return False
 
@@ -449,9 +481,10 @@ def dump_dotnet_assembly(
     output_file_name = output_file_path or \
         f"unpacked_{process_controller.main_module_name}"
     try:
+        _require_pyscylla("Dumping")
         pyscylla.dump_pe(process_controller.pid, image_base, image_base,
                          output_file_name, None)
-    except pyscylla.ScyllaException as scylla_exception:
+    except (ScyllaException, RuntimeError) as scylla_exception:
         LOG.error("Failed to dump PE: %s", str(scylla_exception))
         return False
 
@@ -584,7 +617,7 @@ def _validate_dump(output_file_path: str, original_file_path: str,
         for section in lief_pe_sections(output):
             section_info = {
                 "name":
-                section.fullname.replace("\x00", ""),
+                section_name_str(section),
                 "rva":
                 hex(int(section.virtual_address)),
                 "virtual_size":
@@ -594,9 +627,7 @@ def _validate_dump(output_file_path: str, original_file_path: str,
                 "raw_size":
                 hex(int(section.size)),
                 "executable":
-                bool(
-                    section.has_characteristic(
-                        section_mem_execute())),
+                bool(section.has_characteristic(section_mem_execute())),
             }
             sections.append(section_info)
             span = max(int(section.virtual_size), int(section.size), 1)
@@ -619,8 +650,7 @@ def _validate_dump(output_file_path: str, original_file_path: str,
             (directory for directory in output_directories
              if directory.type == data_directory_import_table()), None)
         iat_directory = next((directory for directory in output_directories
-                              if directory.type == data_directory_iat()),
-                             None)
+                              if directory.type == data_directory_iat()), None)
         report["import_directory_rva"] = hex(int(
             import_directory.rva)) if import_directory is not None else None
         report["import_directory_size"] = (int(import_directory.size) if
@@ -695,7 +725,9 @@ IMAGE_FILE_MACHINE_AMD64 = 0x8664
 def interpreter_can_dump_pe(pe_file_path: str) -> bool:
     current_platform = platform.machine()
     binary = lief.parse(pe_file_path)
-    pe_architecture = int(binary.header.machine)
+    if binary is None or not isinstance(binary, lief.PE.Binary):
+        return False
+    pe_architecture = int(header_machine(binary))
 
     if current_platform == "AMD64":
         bitness = struct.calcsize("P") * 8
