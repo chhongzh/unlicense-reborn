@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 ### Added
+- Integrate the community forks into one code base, preserving original
+  commit authorship: nananu7, whiteo, david568303, Fyyre, koast18, much12,
+  bubbles-wow, xeonise, phit666, Nyabsi, xHector1337.
+- OEP detection strategies `--oep-strategy auto|guard|poll|hook`, a Win32
+  `FridaProcessController` (OpenProcess/ReadProcessMemory/WriteProcessMemory/
+  VirtualProtectEx/VirtualQueryEx), 3.x freeze flow and IAT scan widening,
+  and MSVC CRT entry-point correction of dumped 3.x images (bubbles-wow).
+- Themida 2.x pointer-table imports, import stub caves, pointer redirection
+  and 5-byte relative call patching through stubs (Fyyre).
+- Static and runtime .NET detection with a settle delay, and the opt-in
+  `UNLICENSE_GUARD` combined guard agent (koast18).
+- `SetCurrentDirectoryW` emulation and the IDA Themida reference scripts
+  (much12).
+- Native Stalker wrapper tracing, sacrificial probe process, frame-relative
+  imports, runtime module reconstruction, overlay preservation and per-page
+  protection patching (david568303).
+- Replace `fire` with a `click` CLI: `unpack`, `detect`, `inspect`, `doctor`
+  and `mcp`, with `--json` structured output, stable exit codes and
+  `--args` for target command-line arguments.
+- MCP server via `fastmcp` exposing `inspect_pe`, `detect_packer`,
+  `unpack_executable`, `environment_info` and the `unpack_workflow` prompt.
+- `unlicense/target_info.py` backing `detect`, `inspect`, `doctor` and MCP.
+- Migrate packaging to PEP 621 with `uv` (`.python-version` 3.15, `uv.lock`,
+  dependency groups, uv-based CI). `pyscylla` is optional at import time so
+  the tool installs on CPython 3.15; dumping reports a clear error there.
+- `AGENTS.md` describing the CLI, MCP tools, result schema and exit codes.
 - Add an IDA script (`scripts/ida_find_themida_refs.py`, or `.idc` without IDAPython) listing references from the dump's `.text` section into Themida's sections
 
 ### Fixed
